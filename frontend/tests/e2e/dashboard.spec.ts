@@ -1,9 +1,12 @@
 import { expect, test } from "@playwright/test";
 
+test.use({ timezoneId: "America/Los_Angeles" });
+
 const event = {
   event_id: "ea39c6c0-7de7-47cb-b8d7-258978501edf",
-  timestamp: "2026-12-02T09:00:00.123456789Z",
-  received_at: "2026-12-02T18:00:00.123456+09:00",
+  timestamp: "2026-12-02T23:00:00.123456789Z",
+  timestamp_local: "2026-12-03T08:00:00.123456789+09:00",
+  received_at: "2026-12-03T08:00:00.123456+09:00",
   hostname: "docker-host-01", interface: "veth_app", action: "DROP", direction: "ingress",
   ip_version: 4, source: { ip: "10.0.0.2", port: 42000 },
   destination: { ip: "203.0.113.10", port: 443 }, protocol: 6, tcp_flags: ["SYN"],
@@ -12,9 +15,10 @@ const event = {
 const data = {
   status: "ok", items: [{
     client_ip: event.source.ip, server_ip: event.destination.ip, server_port: 443,
-    count: 1234, first_seen: "2026-12-01T09:00:00.123456789Z",
-    last_seen: event.timestamp, sample: event,
+    count: 1234, first_seen: "2026-12-02T08:00:00.123456789+09:00",
+    last_seen: event.timestamp_local, sample: event,
   }], total: 1,
+  server_time: "2026-12-03T08:01:02.123456+09:00",
   summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
 
@@ -28,14 +32,15 @@ test("view ranked patterns, inspect a sample and search", async ({ page }) => {
   await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
   await expect(page.locator("footer")).toContainText("1 patterns / 1,234 occurrences");
   await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
-  await expect(page.getByRole("cell", { name: "2026-12-02 09:00:00", exact: true })).toBeVisible();
-  await expect(page.getByRole("cell", { name: "2026-12-01 09:00:00", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "2026-12-03 08:00:00", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "2026-12-02 08:00:00", exact: true })).toBeVisible();
+  await expect(page.locator("footer")).toContainText("Updated 2026-12-03 08:01:02 (API local)");
   await page.getByRole("button", { name: `View sample event ${event.event_id}` }).click();
   await expect(page.getByRole("dialog").locator(".v-card")).toHaveCSS(
     "background-color", /^rgb\(\d+, \d+, \d+\)$/,
   );
-  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Packet timestamp" })).toHaveText("Packet timestamp (UTC): 2026-12-02 09:00:00");
-  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Received" })).toHaveText("Received (container local): 2026-12-02 18:00:00");
+  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Packet timestamp" })).toHaveText("Packet timestamp (API local): 2026-12-03 08:00:00");
+  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Received" })).toHaveText("Received (container local): 2026-12-03 08:00:00");
   await page.getByRole("button", { name: "Close event details" }).click();
   await page.getByRole("textbox", { name: "Search patterns" }).fill("missing-host");
   await page.getByRole("textbox", { name: "Search patterns" }).press("Enter");
@@ -77,14 +82,14 @@ test("switch sorting and paginate ranked patterns on the server", async ({ page 
   await expect(page.getByRole("cell", { name: "page-two veth_app" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "51", exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Sort patterns" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Last seen (UTC)" }).click();
+  await page.getByRole("button", { name: "Last seen (local)" }).click();
   await expect(page.getByRole("cell", { name: "recent-host veth_app" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "1", exact: true })).toBeVisible();
   await expect(page.getByRole("cell", { name: "2", exact: true })).toBeVisible();
-  const header = page.getByRole("columnheader").filter({ hasText: "Last seen (UTC)" });
+  const header = page.getByRole("columnheader").filter({ hasText: "Last seen (local)" });
   await expect(header).toHaveAttribute("aria-sort", "descending");
   const ascending = page.waitForRequest(request => request.url().includes("sort_direction=asc"));
-  await page.getByRole("button", { name: "Last seen (UTC)" }).click();
+  await page.getByRole("button", { name: "Last seen (local)" }).click();
   await ascending;
   await expect(header).toHaveAttribute("aria-sort", "ascending");
   await expect(page.locator("tbody")).not.toContainText(".123456789Z");

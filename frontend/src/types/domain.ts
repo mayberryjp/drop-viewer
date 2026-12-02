@@ -10,6 +10,7 @@ export interface Endpoint {
 export interface DropEvent {
   event_id: string;
   timestamp: string;
+  timestamp_local: string;
   received_at: string;
   hostname: string;
   interface: string;
@@ -35,6 +36,7 @@ export interface Summary {
 
 export interface DropResponse {
   status: "ok";
+  server_time: string;
   items: DropEvent[];
   total: number;
   summary: Summary;
@@ -56,6 +58,7 @@ export interface DropPattern {
 
 export interface PatternResponse {
   status: "ok";
+  server_time: string;
   items: DropPattern[];
   total: number;
   summary: Summary;

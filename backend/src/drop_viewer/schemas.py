@@ -29,6 +29,13 @@ def timestamp_key(value: str) -> str:
     return f"{match[1]}.{(match[2] or '').ljust(9, '0')}Z"
 
 
+def local_timestamp(value: str) -> str:
+    key = timestamp_key(value)
+    local = datetime.fromisoformat(f"{key[:19]}+00:00").astimezone().isoformat()
+    # Convert whole seconds separately so datetime cannot truncate nanoseconds.
+    return f"{local[:19]}.{key[20:29]}{local[19:]}"
+
+
 def strict_integer(value: object) -> object:
     if type(value) is not int:
         raise ValueError("must be an integer")

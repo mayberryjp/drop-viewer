@@ -32,7 +32,7 @@ const emit = defineEmits<{ close: [] }>();
         <strong>Received (container local):</strong> {{ formatDateTime(event.received_at) }}
       </p>
       <p class="text-body-2 mb-4">
-        <strong>Packet timestamp (UTC):</strong> {{ formatDateTime(event.timestamp) }}
+        <strong>Packet timestamp (API local):</strong> {{ formatDateTime(event.timestamp_local) }}
       </p>
       <v-divider class="mb-4" />
       <pre class="details-json mono">{{ JSON.stringify(event, null, 2) }}</pre>

@@ -73,7 +73,7 @@ namespace if needed. No separate backend CI workflow is included, per the standa
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `INGEST_TOKEN` | Required | Nonempty ASCII token without outer spaces; no minimum length. Authenticates ingestion only. A long, securely generated token is recommended. |
-| `TZ` | `Asia/Tokyo` in Compose | Container-local timezone used for API arrival timestamps; set any installed IANA timezone. |
+| `TZ` | `Asia/Tokyo` in Compose | API container's local timezone for arrival timestamps and displayed packet/first/last seen times; set any installed IANA timezone. |
 | `API_PORT` | `8000` | Published backend port. |
 | `WEB_PORT` | `3030` | Published frontend port. |
 | `DATABASE_URL` | `sqlite:////data/drops.db` in Compose | Backend file-backed SQLite URL. Local Python default: `sqlite:///drops.db`. |
@@ -154,11 +154,16 @@ Authorization: Bearer <INGEST_TOKEN>
 
 The API adds `received_at`: its arrival time in the backend container's local
 timezone, stored as an ISO8601 string with the numeric UTC offset, not a naive
-SQLite datetime. The UI displays event dates and times as `YYYY-MM-DD HH:MM:SS`
-without changing timezones; dates are always visible, not hidden in tooltips.
-packet times are UTC and received times retain their recorded local timezone.
-The sample's diagnostic JSON and API retain original timestamps and full precision.
-Changing `TZ` affects future arrivals only; existing offsets remain unchanged.
+SQLite datetime. The UI displays event dates and times as `YYYY-MM-DD HH:MM:SS`;
+dates are always visible, not hidden in tooltips. First/last seen, packet details,
+and the refresh timestamp use the **API container's local timezone**, never the
+browser's timezone. Received times retain their recorded container-local timezone.
+The API adds `timestamp_local` alongside each event's unchanged original
+`timestamp`, and `server_time` to read responses for the refresh indicator.
+Local packet timestamps preserve nanoseconds and include a numeric UTC offset.
+Changing `TZ` changes displayed packet times on the next read and affects future
+arrival timestamps; previously stored arrival offsets remain unchanged.
+The sample's diagnostic JSON retains the original event timestamp.
 
 The exporter's `timestamp` is retained separately, unchanged, including up to
 nine fractional digits. It describes packet time, not API arrival time.
@@ -181,18 +186,20 @@ datetime precision loss.
       "server_ip": "203.0.113.10",
       "server_port": 443,
       "count": 1234,
-      "first_seen": "2026-12-02T09:00:00.123456789Z",
-      "last_seen": "2026-12-02T10:00:00.000000000Z",
+      "first_seen": "2026-12-02T18:00:00.123456789+09:00",
+      "last_seen": "2026-12-02T19:00:00.000000000+09:00",
       "sample": {}
     }
   ],
   "total": 1,
+  "server_time": "2026-12-02T19:01:00.000000+09:00",
   "summary": { "total": 1234, "dropped": 1234, "would_drop": 0, "hosts": 1 }
 }
 ```
 
 `sample` above is abbreviated: it contains a complete original event plus
-`received_at`, using the most recently inserted matching event in that pattern.
+`received_at` and `timestamp_local`, using the most recently inserted matching
+event in that pattern.
 `total` counts patterns; `summary` counts matching events, not patterns.
 
 - If both ports are known, the endpoint with the lower port is inferred to be
@@ -209,8 +216,10 @@ datetime precision loss.
   sample event, not every event in the aggregate.
 - Occurrences count unique accepted event IDs; retrying the same ID cannot
   inflate counts. Existing stored events are included without a migration.
-- `first_seen` and `last_seen` are minimum/maximum **packet times**, normalized
-  to UTC with nanosecond precision, not arrival times.
+- `first_seen` and `last_seen` are minimum/maximum **packet times**, rendered
+  in the API container's local timezone with numeric offsets and nanosecond
+  precision, not arrival times. Comparisons, filtering and sorting still use the
+  original UTC nanosecond keys, including across daylight-saving transitions.
 - `sort=count` (default) ranks by occurrences descending, then last seen.
   `sort=last_seen` ranks by last seen descending, then occurrences.
   Other sortable fields: `first_seen`, `hostname`, `action`, `client_ip`,
@@ -255,11 +264,13 @@ suppress future ingestion, and previously deleted event IDs can be ingested agai
   "status": "ok",
   "items": [],
   "total": 0,
+  "server_time": "2026-12-02T19:01:00.000000+09:00",
   "summary": { "total": 0, "dropped": 0, "would_drop": 0, "hosts": 0 }
 }
 ```
 
-Each item contains the original event plus `received_at`. All counts refer to
+Each item contains the original event plus `received_at` and `timestamp_local`.
+All counts refer to
 the entire filtered result, not just the current page. Results are ordered by
 insertion ID, newest arrival first. Supported query parameters:
 

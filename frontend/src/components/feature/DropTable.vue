@@ -19,8 +19,8 @@ const emit = defineEmits<{
 }>();
 const columns: { key: PatternSort; title: string }[] = [
   { key: "count", title: "Occurrences" },
-  { key: "last_seen", title: "Last seen (UTC)" },
-  { key: "first_seen", title: "First seen (UTC)" },
+  { key: "last_seen", title: "Last seen (local)" },
+  { key: "first_seen", title: "First seen (local)" },
   { key: "hostname", title: "Host / interface (sample)" },
   { key: "action", title: "Action (sample)" },
   { key: "client_ip", title: "Client IP" },
@@ -112,11 +112,13 @@ function protocolName(protocol: number | null): string {
         </td>
         <td
           class="mono"
+          :title="pattern.last_seen"
         >
           {{ formatDateTime(pattern.last_seen) }}
         </td>
         <td
           class="mono muted"
+          :title="pattern.first_seen"
         >
           {{ formatDateTime(pattern.first_seen) }}
         </td>

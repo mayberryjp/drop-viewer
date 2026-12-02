@@ -13,6 +13,7 @@ const remove = vi.mocked(deletePatterns);
 const event: DropEvent = {
   event_id: "ea39c6c0-7de7-47cb-b8d7-258978501edf",
   timestamp: "2026-12-02T09:00:00.123456789Z",
+  timestamp_local: "2026-12-02T18:00:00.123456789+09:00",
   received_at: "2026-12-02T18:00:00.123456+09:00",
   hostname: "docker-host-01",
   interface: "veth_app",
@@ -30,11 +31,12 @@ const event: DropEvent = {
 };
 const pattern: DropPattern = {
   client_ip: "2001:db8::1", server_ip: null, server_port: 0,
-  count: 1500, first_seen: "2026-12-01T09:00:00.123456789Z",
-  last_seen: event.timestamp, sample: event,
+  count: 1500, first_seen: "2026-12-01T18:00:00.123456789+09:00",
+  last_seen: event.timestamp_local, sample: event,
 };
 const result: PatternResponse = {
   status: "ok", items: [pattern], total: 101,
+  server_time: "2026-12-03T08:01:02.123456+09:00",
   summary: { total: 2000, dropped: 1999, would_drop: 1, hosts: 2 },
 };
 
@@ -56,6 +58,7 @@ describe("drop store", () => {
     expect(store.items).toEqual([pattern]);
     expect(store.total).toBe(101);
     expect(store.occurrences).toBe(2000);
+    expect(store.updatedAt).toBe("2026-12-03 08:01:02");
     expect(store.loading).toBe(false);
   });
 
@@ -143,9 +146,8 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
   expect(wrapper.text()).toContain("Unavailable");
   expect(wrapper.text()).toContain("1,500");
   expect(wrapper.findAll("tbody td")[1]?.text()).toBe("51");
-  expect(wrapper.text()).toContain("09:00:00");
-  expect(wrapper.findAll("tbody td")[3]?.text()).toBe("2026-12-02 09:00:00");
-  expect(wrapper.findAll("tbody td")[4]?.text()).toBe("2026-12-01 09:00:00");
+  expect(wrapper.findAll("tbody td")[3]?.text()).toBe("2026-12-02 18:00:00");
+  expect(wrapper.findAll("tbody td")[4]?.text()).toBe("2026-12-01 18:00:00");
   expect(wrapper.text()).not.toContain(".123456789Z");
   await wrapper.get(`button[aria-label="View sample event ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("select")?.[0]).toEqual([event]);

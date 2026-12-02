@@ -4,8 +4,8 @@ from sqlalchemy import Engine, and_, case, delete, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.sql.elements import ColumnElement
 
-from drop_viewer.db import drops
-from drop_viewer.schemas import DropBatch, timestamp_key
+from drop_viewer.db import arrival_time, drops
+from drop_viewer.schemas import DropBatch, local_timestamp, timestamp_key
 
 
 def pattern_dimensions() -> list[ColumnElement[Any]]:
@@ -183,16 +183,25 @@ def list_drops(
                     "server_ip": row["server_ip"],
                     "server_port": row["server_port"],
                     "count": row["count"],
-                    "first_seen": row["first_seen"],
-                    "last_seen": row["last_seen"],
-                    "sample": {**row["payload"], "received_at": row["received_at"]},
+                    "first_seen": local_timestamp(row["first_seen"]),
+                    "last_seen": local_timestamp(row["last_seen"]),
+                    "sample": {
+                        **row["payload"], "received_at": row["received_at"],
+                        "timestamp_local": local_timestamp(row["payload"]["timestamp"]),
+                    },
                 }
                 for row in connection.execute(pattern_query).mappings()
             ]
         else:
             total = summary["total"]
             items = [
-                {**row.payload, "received_at": row.received_at}
+                {
+                    **row.payload, "received_at": row.received_at,
+                    "timestamp_local": local_timestamp(row.payload["timestamp"]),
+                }
                 for row in connection.execute(query)
             ]
-    return {"status": "ok", "items": items, "summary": dict(summary), "total": total}
+    return {
+        "status": "ok", "items": items, "summary": dict(summary), "total": total,
+        "server_time": arrival_time(),
+    }

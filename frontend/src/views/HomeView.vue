@@ -176,7 +176,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         >
           {{ first }}-{{ first ? first + items.length - 1 : 0 }} of {{ total.toLocaleString() }} patterns
           / {{ occurrences.toLocaleString() }} occurrences
-          <span v-if="updatedAt"> / Updated {{ updatedAt }} UTC</span>
+          <span v-if="updatedAt"> / Updated {{ updatedAt }} (API local)</span>
           <span v-if="page > 1"> / Auto-refresh paused beyond page 1</span>
         </div>
         <v-pagination
@@ -192,7 +192,8 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
     </v-card>
     <p class="text-caption muted mt-3">
       Lower port identifies the inferred destination; client ports and flow direction are combined.
-      Equal or missing ports keep the recorded endpoints. First/last seen use packet time (UTC).
+      Equal or missing ports keep the recorded endpoints.
+      First/last seen and packet details use the API container's local timezone, not the browser's.
       Details show one sample event; its arrival time is local to the API container.
       Dates and times are shown together. Auto-refresh pauses while selecting patterns.
     </p>

@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import { deletePatterns, listDrops } from "@/services/drops";
 import { errorMessage } from "@/services/api";
-import { formatTime } from "@/services/time";
+import { formatDateTime } from "@/services/time";
 import type { DropPattern, PatternSort, SortDirection } from "@/types/domain";
 
 export const useDropsStore = defineStore("drops", () => {
@@ -37,7 +37,7 @@ export const useDropsStore = defineStore("drops", () => {
       items.value = result.items;
       total.value = result.total;
       occurrences.value = result.summary.total;
-      updatedAt.value = formatTime(new Date().toISOString());
+      updatedAt.value = formatDateTime(result.server_time);
     } catch (cause) {
       if (!controller.signal.aborted) error.value = errorMessage(cause);
     } finally {

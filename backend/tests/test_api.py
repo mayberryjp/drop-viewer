@@ -1,9 +1,10 @@
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import TOKEN
@@ -13,7 +14,7 @@ from webtest import TestApp
 
 from drop_viewer import repository
 from drop_viewer.db import arrival_time, create_database, migrate
-from drop_viewer.schemas import DropBatch
+from drop_viewer.schemas import DropBatch, local_timestamp
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -223,6 +224,54 @@ def test_arrival_uses_local_offset() -> None:
     assert abs((expected - received).total_seconds()) < 2
 
 
+@pytest.mark.parametrize(
+    ("zone", "first", "last", "expected_first", "expected_last"),
+    [
+        (
+            "Asia/Tokyo",
+            "2026-12-31T16:00:00.123456788Z", "2026-12-31T17:00:00.123456789Z",
+            "2027-01-01T01:00:00.123456788+09:00", "2027-01-01T02:00:00.123456789+09:00",
+        ),
+        (
+            "America/New_York",
+            "2026-11-01T05:30:00.123456788Z", "2026-11-01T06:15:00.123456789Z",
+            "2026-11-01T01:30:00.123456788-04:00", "2026-11-01T01:15:00.123456789-05:00",
+        ),
+    ],
+)
+def test_pattern_times_use_api_local_timezone_without_changing_sort_or_original_events(
+    client: TestApp, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    zone: str, first: str, last: str, expected_first: str, expected_last: str,
+) -> None:
+    class ContainerDateTime(datetime):
+        def astimezone(self, tz: tzinfo | None = None) -> datetime:
+            return super().astimezone(tz if tz is not None else ZoneInfo(zone))
+
+    monkeypatch.setattr("drop_viewer.schemas.datetime", ContainerDateTime)
+    monkeypatch.setattr("drop_viewer.db.datetime", ContainerDateTime)
+    older = {**event, "timestamp": first}
+    newer = {**event, "event_id": str(uuid4()), "timestamp": last}
+    other_pattern = {
+        **event, "event_id": str(uuid4()), "timestamp": first,
+        "destination": {"ip": "203.0.113.11", "port": 443},
+    }
+    send(client, [older, newer, other_pattern])
+    result = client.get("/v1/firewall/drop-patterns?sort=last_seen").json
+    pattern = result["items"][0]
+    assert pattern["count"] == 2
+    assert pattern["first_seen"] == expected_first
+    assert pattern["last_seen"] == expected_last
+    assert pattern["sample"]["timestamp"] == last
+    assert pattern["sample"]["timestamp_local"] == expected_last
+    assert datetime.fromisoformat(result["server_time"]).utcoffset() == (
+        datetime.now(ZoneInfo(zone)).utcoffset()
+    )
+    raw = client.get("/v1/firewall/drops").json
+    original = next(item for item in raw["items"] if item["event_id"] == event["event_id"])
+    assert original["timestamp"] == first
+    assert original["timestamp_local"] == expected_first
+
+
 def test_patterns_normalize_connections_count_retries_and_sort_before_pagination(
     client: TestApp, event: dict[str, Any]
 ) -> None:
@@ -248,8 +297,8 @@ def test_patterns_normalize_connections_count_retries_and_sort_before_pagination
     assert pattern["client_ip"] == event["source"]["ip"]
     assert pattern["server_ip"] == event["destination"]["ip"]
     assert pattern["server_port"] == 443
-    assert pattern["first_seen"] == changed_port["timestamp"]
-    assert pattern["last_seen"] == event["timestamp"]
+    assert pattern["first_seen"] == local_timestamp(changed_port["timestamp"])
+    assert pattern["last_seen"] == local_timestamp(event["timestamp"])
     assert pattern["sample"]["event_id"] == reverse["event_id"]
     assert "received_at" in pattern["sample"]
     recent = client.get("/v1/firewall/drop-patterns?sort=last_seen&limit=1").json
