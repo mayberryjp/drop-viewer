@@ -12,7 +12,7 @@ Each row shows its occurrence count, inferred client and destination/service,
 first/last seen packet times, and drop rule/reason. Sort by **Most commonly seen**
 (the default) or **Most recently seen**. Aggregation and sorting happen in SQLite
 across all matching events before applying the explicit 50-pattern pages.
-One sample event remains available for full details.
+One sample event remains available for full details in an opaque dialog.
 Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
 Loading, empty, API-error, retry and stale-data states are visible.
 Ten-second auto-refresh pauses beyond page one, in hidden tabs, and while

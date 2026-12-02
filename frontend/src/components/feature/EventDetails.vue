@@ -13,6 +13,7 @@ const emit = defineEmits<{ close: [] }>();
   >
     <v-card
       v-if="event"
+      variant="flat"
       class="pa-6"
     >
       <div class="d-flex align-center justify-space-between mb-4">

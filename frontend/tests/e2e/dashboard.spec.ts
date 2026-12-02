@@ -28,6 +28,9 @@ test("view ranked patterns, inspect a sample and search", async ({ page }) => {
   await expect(page.locator("footer")).toContainText("1 patterns / 1,234 occurrences");
   await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
   await page.getByRole("button", { name: `View sample event ${event.event_id}` }).click();
+  await expect(page.getByRole("dialog").locator(".v-card")).toHaveCSS(
+    "background-color", /^rgb\(\d+, \d+, \d+\)$/,
+  );
   await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Packet timestamp" })).toContainText(event.timestamp);
   await page.getByRole("button", { name: "Close event details" }).click();
   await page.getByRole("textbox", { name: "Search patterns" }).fill("missing-host");
