@@ -123,3 +123,18 @@ class PatternVisibility(StrictModel):
     @classmethod
     def validate_ids(cls, values: list[str]) -> list[str]:
         return [str(UUID(value)) for value in values]
+
+
+class PatternNotes(StrictModel):
+    sample_event_id: str
+    notes: str
+
+    @field_validator("sample_event_id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        return str(UUID(value))
+
+    @field_validator("notes")
+    @classmethod
+    def trim_notes(cls, value: str) -> str:
+        return value.strip()

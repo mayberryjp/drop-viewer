@@ -28,3 +28,10 @@ export async function setPatternsHidden(sampleEventIds: string[], hidden: boolea
   });
   return response.data.updated;
 }
+
+export async function savePatternNotes(sampleEventId: string, notes: string): Promise<string> {
+  const response = await api.put<{ status: "ok"; notes: string }>("/firewall/drop-patterns/notes", {
+    sample_event_id: sampleEventId, notes,
+  });
+  return response.data.notes;
+}

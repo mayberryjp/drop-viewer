@@ -13,6 +13,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    Text,
     create_engine,
     event,
 )
@@ -49,6 +50,13 @@ hidden_patterns = Table(
     Column("client_ip", String),
     Column("server_ip", String),
     Column("server_port", Integer),
+)
+
+pattern_notes = Table(
+    "drop_viewer_pattern_notes",
+    metadata,
+    Column("pattern_key", String, primary_key=True),
+    Column("notes", Text, nullable=False),
 )
 
 

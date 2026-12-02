@@ -17,6 +17,7 @@ const emit = defineEmits<{
   "update:selectedIds": [ids: string[]];
   hide: [pattern: DropPattern];
   restore: [pattern: DropPattern];
+  notes: [pattern: DropPattern];
 }>();
 const columns: { key: PatternSort; title: string }[] = [
   { key: "count", title: "Occurrences" },
@@ -86,6 +87,9 @@ function protocolName(protocol: number | null): string {
               size="small"
             />
           </button>
+        </th>
+        <th scope="col">
+          Notes
         </th>
         <th scope="col">
           Actions
@@ -168,6 +172,18 @@ function protocolName(protocol: number | null): string {
           <div class="text-caption muted">
             {{ pattern.sample.reason }}
           </div>
+        </td>
+        <td>
+          <v-btn
+            :prepend-icon="pattern.notes ? 'mdi-note-text-outline' : 'mdi-note-plus-outline'"
+            variant="text"
+            size="small"
+            :disabled="disabled"
+            :aria-label="`${pattern.notes ? 'Edit' : 'Add'} notes for pattern ${pattern.sample.event_id}`"
+            @click="emit('notes', pattern)"
+          >
+            {{ pattern.notes ? 'Yes' : 'No' }}
+          </v-btn>
         </td>
         <td>
           <v-btn

@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { setPatternsHidden, listDrops } from "@/services/drops";
+import { setPatternsHidden, listDrops, savePatternNotes } from "@/services/drops";
 import { errorMessage } from "@/services/api";
 import { formatDateTime } from "@/services/time";
 import type { DropPattern, PatternSort, SortDirection } from "@/types/domain";
@@ -17,13 +17,15 @@ export const useDropsStore = defineStore("drops", () => {
   const updatingVisibility = ref(false);
   const visibilityError = ref<string | null>(null);
   const showHidden = ref(false);
+  const savingNotes = ref(false);
+  const notesError = ref<string | null>(null);
   const page = ref(1);
   const pageSize = 50;
   const updatedAt = ref<string | null>(null);
   let active: AbortController | null = null;
 
   async function load(): Promise<void> {
-    if (updatingVisibility.value) return;
+    if (updatingVisibility.value || savingNotes.value) return;
     active?.abort();
     const controller = new AbortController();
     active = controller;
@@ -87,6 +89,28 @@ export const useDropsStore = defineStore("drops", () => {
     return true;
   }
 
+  async function saveNotes(pattern: DropPattern, notes: string): Promise<boolean> {
+    if (savingNotes.value || updatingVisibility.value) return false;
+    cancel();
+    savingNotes.value = true;
+    notesError.value = null;
+    try {
+      const saved = await savePatternNotes(pattern.sample.event_id, notes);
+      for (const item of items.value) {
+        if (item.client_ip === pattern.client_ip && item.server_ip === pattern.server_ip
+          && item.server_port === pattern.server_port) {
+          item.notes = saved;
+        }
+      }
+      return true;
+    } catch (cause) {
+      notesError.value = errorMessage(cause);
+      return false;
+    } finally {
+      savingNotes.value = false;
+    }
+  }
+
   function cancel(): void {
     active?.abort();
     active = null;
@@ -95,7 +119,8 @@ export const useDropsStore = defineStore("drops", () => {
 
   return {
     items, total, occurrences, sort, sortDirection, search, loading, error,
-    updatingVisibility, visibilityError, showHidden, page, pageSize, updatedAt,
-    load, applySearch, applySort, applyShowHidden, changeVisibility, cancel,
+    updatingVisibility, visibilityError, showHidden, savingNotes, notesError,
+    page, pageSize, updatedAt,
+    load, applySearch, applySort, applyShowHidden, changeVisibility, saveNotes, cancel,
   };
 });

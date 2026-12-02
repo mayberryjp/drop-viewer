@@ -17,7 +17,7 @@ One sample event remains available for full details in an opaque dialog.
 Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
 Loading, empty, API-error, retry and stale-data states are visible.
 Ten-second auto-refresh pauses beyond page one, in hidden tabs, and while
-inspecting a sample event, selecting rows, or confirming hiding.
+inspecting a sample event, selecting rows, confirming hiding, or editing notes.
 Use a row's hide button or select rows and choose **Hide selected**.
 Select-all applies to the current page. Hiding keeps every underlying log and
 suppresses the entire connection pattern, including future matching events.
@@ -26,6 +26,14 @@ their restore buttons or **Restore selected** to bring them back to the default 
 Visibility changes and the toggle reset to page one and refresh counts.
 Hidden settings persist in SQLite across restarts and are shared by all viewers;
 they are not per-browser or per-user. No delete action is exposed.
+
+The **Notes** column shows **Yes** or **No** for each pattern. Click it to open
+an opaque investigation-notes editor, then **Save notes** or **Cancel**.
+Notes support multiple lines of plain text; clear the text and save to remove them.
+Failed saves keep the draft open with an error so you can retry.
+Notes persist in SQLite across restarts, are shared by all viewers, and stay
+with the normalized connection pattern through new matching events, hiding,
+restoring, searching, and pagination.
 
 ## Run with Docker (PowerShell)
 
@@ -90,7 +98,7 @@ Change the remaining values in the relevant Compose file; add API overrides only
 when needed. Recreate containers after changes.
 The frontend contains no tokens, credentials or hardcoded production hostnames.
 
-**Private network only:** Viewer read and visibility-setting access are deliberately unauthenticated.
+**Private network only:** Viewer read, visibility-setting, and notes access are deliberately unauthenticated.
 Published ports bind to `127.0.0.1` by default. To receive logs from another host,
 change the API binding to a specific private interface, restrict it with firewall
 rules, and use an HTTPS reverse proxy. Do not expose either port publicly without
@@ -189,6 +197,7 @@ datetime precision loss.
       "server_ip": "203.0.113.10",
       "server_port": 443,
       "hidden": false,
+      "notes": "",
       "count": 1234,
       "first_seen": "2026-12-02T18:00:00.123456789+09:00",
       "last_seen": "2026-12-02T19:00:00.000000000+09:00",
@@ -264,6 +273,31 @@ Both read endpoints exclude hidden patterns and their occurrences by default.
 Use `include_hidden=true` to include them in results, totals, and summaries.
 Aggregated rows include a `hidden` boolean for their saved visibility state.
 Visibility metadata persists in the same database as events; migrations run at startup.
+
+### Investigation notes
+
+`PUT /v1/firewall/drop-patterns/notes` accepts JSON:
+
+```json
+{
+  "sample_event_id": "ea39c6c0-7de7-47cb-b8d7-258978501edf",
+  "notes": "Checked the destination service.\nInvestigating the firewall rule."
+}
+```
+
+The sample UUID resolves to the same normalized connection tuple used for
+aggregation, regardless of search filters or hidden state. Saving replaces that
+pattern's notes, not the sample event. Notes are plain text; leading/trailing
+whitespace is trimmed and empty text clears them. The response is
+`{ "status": "ok", "notes": "..." }` with the saved text.
+Pattern read responses include `notes` (an empty string when no notes exist).
+New matching events retain the notes even when the displayed sample changes.
+Concurrent editors use last-save-wins behavior. No event payloads are changed.
+Invalid fields/types or UUIDs return **400**, a missing sample returns **404**,
+and database failures return **503** without committing.
+The existing `MAX_BODY_BYTES` request limit also applies to notes.
+An additive startup migration creates notes storage without changing existing logs
+or hidden settings.
 
 ### Raw events (compatibility / diagnostics)
 
@@ -349,7 +383,7 @@ Set-Location frontend; npm run lint; npm run typecheck; npm run test:unit; npm r
 ```
 
 Browser tests start their own Vite server and mock API responses for deterministic
-aggregate-table/sort/pagination/sample-details/search/hiding/restoring/error/retry checks.
+aggregate-table/sort/pagination/sample-details/search/hiding/restoring/notes/error/retry checks.
 Set `E2E_BASE_URL` to test an existing
 frontend instead. Backend tests use isolated temporary SQLite files and actual
 Alembic migrations, including concurrent retries and transaction rollback.

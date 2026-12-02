@@ -15,6 +15,7 @@ const event = {
 const data = {
   status: "ok", items: [{
     hidden: false,
+    notes: "",
     client_ip: event.source.ip, server_ip: event.destination.ip, server_port: 443,
     count: 1234, first_seen: "2026-12-02T08:00:00.123456789+09:00",
     last_seen: event.timestamp_local, sample: event,
@@ -116,6 +117,9 @@ test("hide a pattern, show hidden patterns, restore it, and toggle back", async 
   await page.goto("/");
   await page.getByRole("button", { name: `Hide pattern ${event.event_id}` }).click();
   const dialog = page.getByRole("dialog", { name: "Confirm hiding patterns" });
+  await expect(dialog.locator(".v-card")).toHaveCSS(
+    "background-color", /^rgb\(\d+, \d+, \d+\)$/,
+  );
   await expect(dialog).toContainText("All underlying logs are kept");
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(visibilityCalls).toBe(0);
@@ -176,4 +180,95 @@ test("bulk-select patterns and retry failed hiding without losing the selection"
   await expect(dialog).not.toBeVisible();
   await expect(page.locator("tbody tr")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Hide selected (0)" })).toBeDisabled();
+});
+
+test("edit investigation notes in an opaque popup, cancel, persist, and clear", async ({ page }) => {
+  let notes = "";
+  let saves = 0;
+  await page.route("**/v1/firewall/drop-patterns**", route => {
+    if (route.request().method() === "PUT") {
+      expect(new URL(route.request().url()).pathname).toBe("/v1/firewall/drop-patterns/notes");
+      const body = route.request().postDataJSON();
+      expect(body.sample_event_id).toBe(event.event_id);
+      notes = body.notes.trim();
+      saves++;
+      return route.fulfill({ json: { status: "ok", notes } });
+    }
+    return route.fulfill({ json: { ...data, items: [{ ...data.items[0], notes }] } });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("columnheader", { name: "Notes", exact: true })).toBeVisible();
+  const add = page.getByRole("button", { name: `Add notes for pattern ${event.event_id}` });
+  const edit = page.getByRole("button", { name: `Edit notes for pattern ${event.event_id}` });
+  const dialog = page.getByRole("dialog", { name: "Edit investigation notes" });
+  await expect(add).toHaveText("No");
+  await add.click();
+  await expect(dialog.locator(".v-card")).toHaveCSS(
+    "background-color", /^rgb\(\d+, \d+, \d+\)$/,
+  );
+  const input = dialog.getByRole("textbox", { name: "Investigation notes" });
+  await input.fill("Unsaved investigation");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(saves).toBe(0);
+  await add.click();
+  await expect(input).toHaveValue("");
+  const findings = "Checked the service.\nNext: investigate the firewall rule.\n<script>plain text</script>";
+  await input.fill(findings);
+  await dialog.getByRole("button", { name: "Save notes", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(edit).toHaveText("Yes");
+  await expect(page.locator("footer")).toContainText("1 patterns / 1,234 occurrences");
+  await page.reload();
+  await edit.click();
+  await expect(input).toHaveValue(findings);
+  await input.fill("Revised investigation");
+  await dialog.getByRole("button", { name: "Save notes", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await edit.click();
+  await expect(input).toHaveValue("Revised investigation");
+  await input.fill("");
+  await dialog.getByRole("button", { name: "Save notes", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(add).toHaveText("No");
+  expect(saves).toBe(3);
+});
+
+test("preserve the notes draft after a failed save and pause auto-refresh while editing", async ({ page }) => {
+  let failed = true;
+  let gets = 0;
+  let saves = 0;
+  await page.clock.install();
+  await page.route("**/v1/firewall/drop-patterns**", route => {
+    if (route.request().method() === "PUT") {
+      saves++;
+      expect(route.request().postDataJSON()).toEqual({
+        sample_event_id: event.event_id, notes: "New findings",
+      });
+      return route.fulfill(failed
+        ? { status: 503, json: { error: "Database unavailable" } }
+        : { json: { status: "ok", notes: "New findings" } });
+    }
+    gets++;
+    return route.fulfill({ json: {
+      ...data, items: [{ ...data.items[0], notes: "Prior findings" }],
+    } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: `Edit notes for pattern ${event.event_id}` }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit investigation notes" });
+  const input = dialog.getByRole("textbox", { name: "Investigation notes" });
+  await expect(input).toHaveValue("Prior findings");
+  await input.fill("New findings");
+  const getsBefore = gets;
+  await page.clock.fastForward(30000);
+  expect(gets).toBe(getsBefore);
+  await dialog.getByRole("button", { name: "Save notes", exact: true }).click();
+  await expect(dialog.getByRole("alert", { name: "Notes save failed" })).toContainText("temporarily unavailable");
+  await expect(input).toHaveValue("New findings");
+  failed = false;
+  await dialog.getByRole("button", { name: "Save notes", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(saves).toBe(2);
+  await page.getByRole("button", { name: `Edit notes for pattern ${event.event_id}` }).click();
+  await expect(input).toHaveValue("New findings");
 });

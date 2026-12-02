@@ -573,3 +573,145 @@ def test_hide_database_failure_is_explicit_and_preserves_logs(
     finally:
         sqlalchemy_event.remove(engine, "before_cursor_execute", fail_hide)
     assert client.get("/v1/firewall/drops").json["total"] == 1
+
+
+def test_pattern_notes_follow_normalized_connection_and_survive_restart_and_hiding(
+    client: TestApp, engine: Engine, event: dict[str, Any],
+) -> None:
+    send(client, [event])
+    assert client.get("/v1/firewall/drop-patterns").json["items"][0]["notes"] == ""
+    notes = "Checked the service.\nNext: investigate the firewall rule."
+    selection = {"sample_event_id": event["event_id"], "notes": f"  {notes}\n"}
+    assert client.put_json("/v1/firewall/drop-patterns/notes", selection).json == {
+        "status": "ok", "notes": notes,
+    }
+    reverse = {
+        **event, "event_id": str(uuid4()), "hostname": "another-host",
+        "source": event["destination"], "destination": {"ip": event["source"]["ip"], "port": 51000},
+    }
+    unrelated = {
+        **event, "event_id": str(uuid4()), "destination": {"ip": "203.0.113.99", "port": 443},
+    }
+    send(client, [reverse, unrelated])
+    patterns = client.get("/v1/firewall/drop-patterns").json
+    assert patterns["total"] == 2
+    assert patterns["summary"]["total"] == 3
+    assert patterns["items"][0]["notes"] == notes
+    assert patterns["items"][0]["sample"]["event_id"] == reverse["event_id"]
+    assert patterns["items"][1]["notes"] == ""
+    filtered = client.get(
+        "/v1/firewall/drop-patterns", params={"search": event["event_id"]},
+    ).json["items"][0]
+    assert filtered["notes"] == notes
+    assert filtered["count"] == 1
+    assert client.put_json("/v1/firewall/drop-patterns/notes", {
+        "sample_event_id": reverse["event_id"], "notes": "Updated findings",
+    }).json["notes"] == "Updated findings"
+    visibility = {"sample_event_ids": [event["event_id"]], "hidden": True}
+    client.patch_json("/v1/firewall/drop-patterns", visibility)
+    assert client.get("/v1/firewall/drop-patterns").json["items"][0]["notes"] == ""
+    reopened = create_database(str(engine.url))
+    try:
+        migrate(reopened)
+        hidden = repository.list_drops(reopened, aggregate=True, include_hidden=True)["items"][0]
+        assert hidden["hidden"] is True
+        assert hidden["notes"] == "Updated findings"
+    finally:
+        reopened.dispose()
+    client.put_json("/v1/firewall/drop-patterns/notes", {
+        **selection, "notes": "Edited while hidden",
+    })
+    client.patch_json("/v1/firewall/drop-patterns", {**visibility, "hidden": False})
+    restored = client.get("/v1/firewall/drop-patterns").json["items"][0]
+    assert restored["notes"] == "Edited while hidden"
+    assert client.put_json("/v1/firewall/drop-patterns/notes", {
+        **selection, "notes": " \n\t ",
+    }).json["notes"] == ""
+    assert client.get("/v1/firewall/drop-patterns").json["items"][0]["notes"] == ""
+    raw = client.get("/v1/firewall/drops").json
+    assert raw["total"] == 3
+    assert next(item for item in raw["items"] if item["event_id"] == event["event_id"]) == {
+        **event,
+        "received_at": raw["items"][-1]["received_at"],
+        "timestamp_local": local_timestamp(event["timestamp"]),
+    }
+
+
+def test_pattern_notes_keep_nulls_port_zero_and_ipv6_connections_distinct(
+    client: TestApp, event: dict[str, Any],
+) -> None:
+    events = [
+        {
+            **event, "event_id": str(uuid4()),
+            "source": {"ip": None, "port": None}, "destination": {"ip": None, "port": None},
+        },
+        {
+            **event, "event_id": str(uuid4()),
+            "source": {"ip": None, "port": None}, "destination": {"ip": None, "port": 0},
+        },
+        {
+            **event, "event_id": str(uuid4()), "ip_version": 6,
+            "source": {"ip": "2001:db8::1", "port": 52000},
+            "destination": {"ip": "2001:db8::2", "port": 443},
+        },
+    ]
+    send(client, events)
+    for index, item in enumerate(events):
+        client.put_json("/v1/firewall/drop-patterns/notes", {
+            "sample_event_id": item["event_id"], "notes": f"Investigation {index}",
+        })
+    result = client.get("/v1/firewall/drop-patterns").json
+    assert result["total"] == 3
+    assert {
+        item["sample"]["event_id"]: item["notes"] for item in result["items"]
+    } == {item["event_id"]: f"Investigation {index}" for index, item in enumerate(events)}
+
+
+@pytest.mark.parametrize("changes", [
+    {"notes": None}, {"notes": 1}, {"notes": False},
+    {"sample_event_id": "invalid"}, {"sample_event_id": 1}, {"unknown": True},
+])
+def test_pattern_notes_reject_invalid_input(
+    client: TestApp, event: dict[str, Any], changes: dict[str, Any],
+) -> None:
+    send(client, [event])
+    client.put_json("/v1/firewall/drop-patterns/notes", {
+        "sample_event_id": event["event_id"], "notes": "Findings", **changes,
+    }, status=400)
+    assert client.get("/v1/firewall/drop-patterns").json["items"][0]["notes"] == ""
+
+
+def test_pattern_notes_require_fields_and_report_missing_patterns(client: TestApp) -> None:
+    for data in ({}, {"sample_event_id": str(uuid4())}, {"notes": "Findings"}):
+        client.put_json("/v1/firewall/drop-patterns/notes", data, status=400)
+    result = client.put_json("/v1/firewall/drop-patterns/notes", {
+        "sample_event_id": str(uuid4()), "notes": "Findings",
+    }, status=404)
+    assert result.json["code"] == "pattern_not_found"
+
+
+def test_pattern_notes_database_failure_preserves_previous_notes(
+    client: TestApp, engine: Engine, event: dict[str, Any],
+) -> None:
+    send(client, [event])
+    selection = {"sample_event_id": event["event_id"], "notes": "Prior findings"}
+    client.put_json("/v1/firewall/drop-patterns/notes", selection)
+
+    def fail_save(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool,
+    ) -> None:
+        if statement.startswith("INSERT INTO drop_viewer_pattern_notes"):
+            from sqlalchemy.exc import OperationalError
+
+            raise OperationalError(statement, parameters, Exception("simulated failure"))
+
+    sqlalchemy_event.listen(engine, "before_cursor_execute", fail_save)
+    try:
+        result = client.put_json("/v1/firewall/drop-patterns/notes", {
+            **selection, "notes": "Unsaved findings",
+        }, status=503)
+        assert result.json["code"] == "database_unavailable"
+        assert result.headers["Retry-After"] == "5"
+    finally:
+        sqlalchemy_event.remove(engine, "before_cursor_execute", fail_save)
+    assert client.get("/v1/firewall/drop-patterns").json["items"][0]["notes"] == "Prior findings"

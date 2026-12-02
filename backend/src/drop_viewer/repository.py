@@ -1,10 +1,10 @@
 from typing import Any
 
-from sqlalchemy import Engine, and_, case, delete, func, or_, select
+from sqlalchemy import Engine, and_, case, delete, func, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.sql.elements import ColumnElement
 
-from drop_viewer.db import arrival_time, drops, hidden_patterns
+from drop_viewer.db import arrival_time, drops, hidden_patterns, pattern_notes
 from drop_viewer.schemas import DropBatch, local_timestamp, timestamp_key
 
 
@@ -17,6 +17,22 @@ def pattern_dimensions() -> list[ColumnElement[Any]]:
         case((reverse, drops.c.source_ip), else_=drops.c.destination_ip).label("server_ip"),
         case((reverse, source_port), else_=destination_port).label("server_port"),
     ]
+
+
+def pattern_key() -> ColumnElement[str]:
+    # JSON keeps null endpoints and port zero distinct in a non-null key.
+    return func.json_array(*pattern_dimensions())
+
+
+def save_pattern_notes(engine: Engine, sample_event_id: str, notes: str) -> bool:
+    statement = insert(pattern_notes).from_select(
+        ["pattern_key", "notes"],
+        select(pattern_key(), literal(notes)).where(drops.c.event_id == sample_event_id),
+    ).on_conflict_do_update(
+        index_elements=["pattern_key"], set_={"notes": notes},
+    )
+    with engine.begin() as connection:
+        return connection.execute(statement).rowcount > 0
 
 
 def pattern_is_hidden(dimensions: list[ColumnElement[Any]]) -> ColumnElement[bool]:
@@ -173,8 +189,11 @@ def list_drops(
                 patterns.c.count, patterns.c.first_seen, patterns.c.last_seen,
                 drops.c.payload, drops.c.received_at,
                 hidden.label("hidden"),
+                func.coalesce(pattern_notes.c.notes, "").label("notes"),
             )
+            .select_from(patterns)
             .join(drops, drops.c.id == patterns.c.sample_id)
+            .outerjoin(pattern_notes, pattern_notes.c.pattern_key == pattern_key())
             .order_by(
                 primary_order, patterns.c.count.desc(), patterns.c.last_seen.desc(),
                 patterns.c.sample_id.desc(),
@@ -205,6 +224,7 @@ def list_drops(
                     "server_ip": row["server_ip"],
                     "server_port": row["server_port"],
                     "hidden": row["hidden"],
+                    "notes": row["notes"],
                     "count": row["count"],
                     "first_seen": local_timestamp(row["first_seen"]),
                     "last_seen": local_timestamp(row["last_seen"]),

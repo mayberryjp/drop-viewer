@@ -13,6 +13,7 @@ from drop_viewer.schemas import (
     Action,
     Direction,
     DropBatch,
+    PatternNotes,
     PatternSort,
     PatternVisibility,
     Reason,
@@ -92,6 +93,17 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
         )
         return {"status": "ok", "updated": updated}
 
+    def save_pattern_notes() -> dict[str, str]:
+        try:
+            selection = PatternNotes.model_validate(read_json())
+        except ValidationError as exc:
+            raise fail(
+                400, "validation_error", "Provide a valid sample event ID and notes string",
+            ) from exc
+        if not repository.save_pattern_notes(engine, selection.sample_event_id, selection.notes):
+            raise fail(404, "pattern_not_found", "The selected pattern was not found")
+        return {"status": "ok", "notes": selection.notes}
+
     def get_drops(*, aggregate: bool = False) -> dict[str, Any]:
         def integer(name: str, minimum: int, maximum: int | None = None) -> int | None:
             raw = request.query.get(name)
@@ -153,3 +165,4 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
     app.get("/v1/firewall/drops")(get_drops)
     app.get("/v1/firewall/drop-patterns")(get_patterns)
     app.patch("/v1/firewall/drop-patterns")(set_patterns_hidden)
+    app.put("/v1/firewall/drop-patterns/notes")(save_pattern_notes)

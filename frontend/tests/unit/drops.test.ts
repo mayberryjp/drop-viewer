@@ -2,14 +2,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { useDropsStore } from "@/stores/drops";
-import { setPatternsHidden, listDrops } from "@/services/drops";
+import { setPatternsHidden, listDrops, savePatternNotes } from "@/services/drops";
 import { formatTime } from "@/services/time";
 import DropTable from "@/components/feature/DropTable.vue";
 import type { DropEvent, DropPattern, PatternResponse } from "@/types/domain";
 
-vi.mock("@/services/drops", () => ({ listDrops: vi.fn(), setPatternsHidden: vi.fn() }));
+vi.mock("@/services/drops", () => ({
+  listDrops: vi.fn(), setPatternsHidden: vi.fn(), savePatternNotes: vi.fn(),
+}));
 const list = vi.mocked(listDrops);
 const setHidden = vi.mocked(setPatternsHidden);
+const saveNotes = vi.mocked(savePatternNotes);
 const event: DropEvent = {
   event_id: "ea39c6c0-7de7-47cb-b8d7-258978501edf",
   timestamp: "2026-12-02T09:00:00.123456789Z",
@@ -31,6 +34,7 @@ const event: DropEvent = {
 };
 const pattern: DropPattern = {
   hidden: false,
+  notes: "",
   client_ip: "2001:db8::1", server_ip: null, server_port: 0,
   count: 1500, first_seen: "2026-12-01T18:00:00.123456789+09:00",
   last_seen: event.timestamp_local, sample: event,
@@ -45,6 +49,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   list.mockReset();
   setHidden.mockReset();
+  saveNotes.mockReset();
 });
 
 describe("drop store", () => {
@@ -140,6 +145,36 @@ describe("drop store", () => {
     await store.applyShowHidden(false);
     expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", false);
   });
+
+  it("saves notes against the pattern without resetting pagination or occurrence counts", async () => {
+    list.mockResolvedValue({ ...result, items: [{ ...pattern }] });
+    saveNotes.mockResolvedValue("Investigating DNS");
+    const store = useDropsStore();
+    store.page = 3;
+    await store.load();
+    expect(await store.saveNotes(pattern, "  Investigating DNS  ")).toBe(true);
+    expect(saveNotes).toHaveBeenCalledWith(event.event_id, "  Investigating DNS  ");
+    expect(store.items[0]?.notes).toBe("Investigating DNS");
+    expect(store.page).toBe(3);
+    expect(store.occurrences).toBe(result.summary.total);
+    expect(store.notesError).toBeNull();
+    expect(store.savingNotes).toBe(false);
+  });
+
+  it("preserves saved notes on failure and allows retrying or clearing them", async () => {
+    const annotated = { ...pattern, notes: "Prior findings" };
+    list.mockResolvedValue({ ...result, items: [{ ...annotated }] });
+    saveNotes.mockRejectedValueOnce(new Error("Save failed")).mockResolvedValueOnce("");
+    const store = useDropsStore();
+    await store.load();
+    expect(await store.saveNotes(annotated, "New findings")).toBe(false);
+    expect(store.items[0]?.notes).toBe("Prior findings");
+    expect(store.notesError).toBe("Save failed");
+    expect(store.savingNotes).toBe(false);
+    expect(await store.saveNotes(annotated, "")).toBe(true);
+    expect(store.items[0]?.notes).toBe("");
+    expect(store.notesError).toBeNull();
+  });
 });
 
 it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details", async () => {
@@ -152,7 +187,7 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
       stubs: {
         VTable: { template: "<table><slot /></table>" },
         VChip: { template: "<span><slot /></span>" },
-        VBtn: { template: "<button @click=\"$emit('click')\">Details</button>" },
+        VBtn: { emits: ["click"], template: "<button @click=\"$emit('click')\">Details</button>" },
         VIcon: true,
       },
     },
@@ -173,9 +208,13 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
   expect(wrapper.emitted("update:selectedIds")?.[0]).toEqual([[event.event_id]]);
   await wrapper.get(`button[aria-label="Hide pattern ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("hide")?.[0]).toEqual([pattern]);
-  const hidden = { ...pattern, hidden: true };
+  await wrapper.get(`button[aria-label="Add notes for pattern ${event.event_id}"]`).trigger("click");
+  expect(wrapper.emitted("notes")?.[0]).toEqual([pattern]);
+  const hidden = { ...pattern, hidden: true, notes: "Investigating DNS" };
   await wrapper.setProps({ items: [hidden] });
   expect(wrapper.text()).toContain("Hidden");
+  await wrapper.get(`button[aria-label="Edit notes for pattern ${event.event_id}"]`).trigger("click");
+  expect(wrapper.emitted("notes")?.[1]).toEqual([hidden]);
   await wrapper.get(`button[aria-label="Restore pattern ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("restore")?.[0]).toEqual([hidden]);
 });

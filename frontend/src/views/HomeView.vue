@@ -10,12 +10,15 @@ const store = useDropsStore();
 const {
   items, total, occurrences, sort, sortDirection, loading, error,
   updatingVisibility, visibilityError, showHidden, page, updatedAt,
+  savingNotes, notesError,
 } = storeToRefs(store);
 const selected = ref<DropEvent | null>(null);
 const selectedIds = ref<string[]>([]);
 const pendingHide = ref<DropPattern[]>([]);
-const visibilityNotice = ref(false);
+const noticeVisible = ref(false);
 const notice = ref("");
+const notesPattern = ref<DropPattern | null>(null);
+const notesDraft = ref("");
 const search = ref<string | null>(store.search);
 const pages = computed(() => Math.max(1, Math.ceil(total.value / store.pageSize)));
 const first = computed(() => items.value.length ? (page.value - 1) * store.pageSize + 1 : 0);
@@ -44,7 +47,26 @@ async function changeVisibility(patterns: DropPattern[], hidden: boolean): Promi
     selectedIds.value = [];
     selected.value = null;
     notice.value = hidden ? "Patterns hidden. No logs were deleted." : "Patterns restored to view.";
-    visibilityNotice.value = true;
+    noticeVisible.value = true;
+  }
+}
+
+function openNotes(pattern: DropPattern): void {
+  store.cancel();
+  notesError.value = null;
+  notesDraft.value = pattern.notes;
+  notesPattern.value = pattern;
+}
+
+function closeNotes(): void {
+  if (!savingNotes.value) notesPattern.value = null;
+}
+
+async function saveNotes(): Promise<void> {
+  if (notesPattern.value && await store.saveNotes(notesPattern.value, notesDraft.value)) {
+    notesPattern.value = null;
+    notice.value = "Investigation notes saved.";
+    noticeVisible.value = true;
   }
 }
 
@@ -57,7 +79,8 @@ onMounted(() => {
   void store.load();
   timer = setInterval(() => {
     if (page.value === 1 && !loading.value && !updatingVisibility.value && !document.hidden
-      && !selected.value && !selectedIds.value.length && !pendingHide.value.length) {
+      && !selected.value && !selectedIds.value.length && !pendingHide.value.length
+      && !notesPattern.value) {
       void store.load();
     }
   }, 10000);
@@ -75,7 +98,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         variant="text"
         prepend-icon="mdi-refresh"
         :loading="loading"
-        :disabled="updatingVisibility || pendingHide.length > 0"
+        :disabled="updatingVisibility || pendingHide.length > 0 || notesPattern !== null"
         @click="store.load()"
       >
         Refresh
@@ -188,11 +211,12 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         :rank-offset="(page - 1) * store.pageSize"
         :sort="sort"
         :sort-direction="sortDirection"
-        :disabled="loading || updatingVisibility || pendingHide.length > 0"
+        :disabled="loading || updatingVisibility || pendingHide.length > 0 || notesPattern !== null"
         @select="selected = $event"
         @sort="store.applySort($event)"
         @hide="confirmHide([$event])"
         @restore="changeVisibility([$event], false)"
+        @notes="openNotes($event)"
       />
       <div
         v-if="loading && !items.length"
@@ -228,8 +252,9 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
       Equal or missing ports keep the recorded endpoints.
       First/last seen and packet details use the API container's local timezone, not the browser's.
       Details show one sample event; its arrival time is local to the API container.
-      Dates and times are shown together. Auto-refresh pauses while selecting patterns.
+      Dates and times are shown together. Auto-refresh pauses while selecting patterns or editing notes.
       Hidden patterns and future matching events stay stored. Use Show hidden to view or restore them.
+      Click Yes or No in the Notes column to edit investigation notes for a pattern.
     </p>
     <EventDetails
       :event="selected"
@@ -244,6 +269,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
     >
       <v-card
         title="Hide patterns?"
+        variant="flat"
         class="pa-4"
       >
         <v-card-text>
@@ -277,7 +303,68 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         </v-card-actions>
       </v-card>
     </v-dialog>
-    <v-snackbar v-model="visibilityNotice">
+    <v-dialog
+      :model-value="notesPattern !== null"
+      max-width="720"
+      aria-label="Edit investigation notes"
+      persistent
+    >
+      <v-card
+        v-if="notesPattern"
+        title="Investigation notes"
+        variant="flat"
+        class="pa-4"
+      >
+        <form @submit.prevent="saveNotes">
+          <v-card-text>
+            <p class="mono mb-4">
+              {{ notesPattern.client_ip ?? 'Unavailable' }} to
+              {{ notesPattern.server_ip ?? 'Unavailable' }}
+              / Service port {{ notesPattern.server_port ?? '-' }}
+            </p>
+            <v-textarea
+              v-model="notesDraft"
+              label="Investigation notes"
+              variant="outlined"
+              rows="8"
+              auto-grow
+              autofocus
+              :disabled="savingNotes"
+              hint="Saved for this connection pattern, including future events. Clear and save to remove notes."
+              persistent-hint
+            />
+            <v-alert
+              v-if="notesError"
+              type="error"
+              variant="tonal"
+              class="mt-4"
+              role="alert"
+              aria-label="Notes save failed"
+            >
+              {{ notesError }}
+            </v-alert>
+          </v-card-text>
+          <v-card-actions>
+            <v-spacer />
+            <v-btn
+              :disabled="savingNotes"
+              @click="closeNotes"
+            >
+              Cancel
+            </v-btn>
+            <v-btn
+              type="submit"
+              color="primary"
+              :loading="savingNotes"
+              :disabled="savingNotes"
+            >
+              Save notes
+            </v-btn>
+          </v-card-actions>
+        </form>
+      </v-card>
+    </v-dialog>
+    <v-snackbar v-model="noticeVisible">
       {{ notice }}
     </v-snackbar>
   </div>
