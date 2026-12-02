@@ -194,7 +194,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
       Lower port identifies the inferred destination; client ports and flow direction are combined.
       Equal or missing ports keep the recorded endpoints. First/last seen use packet time (UTC).
       Details show one sample event; its arrival time is local to the API container.
-      Hover over packet times to see the date. Auto-refresh pauses while selecting patterns.
+      Dates and times are shown together. Auto-refresh pauses while selecting patterns.
     </p>
     <EventDetails
       :event="selected"

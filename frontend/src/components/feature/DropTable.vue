@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { formatTime } from "@/services/time";
+import { formatDateTime } from "@/services/time";
 import type { DropEvent, DropPattern, PatternSort, SortDirection } from "@/types/domain";
 
 const props = defineProps<{
@@ -112,15 +112,13 @@ function protocolName(protocol: number | null): string {
         </td>
         <td
           class="mono"
-          :title="pattern.last_seen.slice(0, 10)"
         >
-          {{ formatTime(pattern.last_seen) }}
+          {{ formatDateTime(pattern.last_seen) }}
         </td>
         <td
           class="mono muted"
-          :title="pattern.first_seen.slice(0, 10)"
         >
-          {{ formatTime(pattern.first_seen) }}
+          {{ formatDateTime(pattern.first_seen) }}
         </td>
         <td>
           <div class="text-body-2">

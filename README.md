@@ -154,10 +154,10 @@ Authorization: Bearer <INGEST_TOKEN>
 
 The API adds `received_at`: its arrival time in the backend container's local
 timezone, stored as an ISO8601 string with the numeric UTC offset, not a naive
-SQLite datetime. The UI displays times as `HH:MM:SS` without changing timezones;
+SQLite datetime. The UI displays event dates and times as `YYYY-MM-DD HH:MM:SS`
+without changing timezones; dates are always visible, not hidden in tooltips.
 packet times are UTC and received times retain their recorded local timezone.
-Hover over first/last seen times to see the date. The sample's diagnostic JSON
-and API retain original timestamps and full precision.
+The sample's diagnostic JSON and API retain original timestamps and full precision.
 Changing `TZ` affects future arrivals only; existing offsets remain unchanged.
 
 The exporter's `timestamp` is retained separately, unchanged, including up to

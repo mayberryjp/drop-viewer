@@ -12,7 +12,8 @@ const event = {
 const data = {
   status: "ok", items: [{
     client_ip: event.source.ip, server_ip: event.destination.ip, server_port: 443,
-    count: 1234, first_seen: event.timestamp, last_seen: event.timestamp, sample: event,
+    count: 1234, first_seen: "2026-12-01T09:00:00.123456789Z",
+    last_seen: event.timestamp, sample: event,
   }], total: 1,
   summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
@@ -27,12 +28,14 @@ test("view ranked patterns, inspect a sample and search", async ({ page }) => {
   await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
   await expect(page.locator("footer")).toContainText("1 patterns / 1,234 occurrences");
   await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "2026-12-02 09:00:00", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "2026-12-01 09:00:00", exact: true })).toBeVisible();
   await page.getByRole("button", { name: `View sample event ${event.event_id}` }).click();
   await expect(page.getByRole("dialog").locator(".v-card")).toHaveCSS(
     "background-color", /^rgb\(\d+, \d+, \d+\)$/,
   );
-  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Packet timestamp" })).toHaveText("Packet timestamp (UTC): 09:00:00");
-  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Received" })).toHaveText("Received (container local): 18:00:00");
+  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Packet timestamp" })).toHaveText("Packet timestamp (UTC): 2026-12-02 09:00:00");
+  await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Received" })).toHaveText("Received (container local): 2026-12-02 18:00:00");
   await page.getByRole("button", { name: "Close event details" }).click();
   await page.getByRole("textbox", { name: "Search patterns" }).fill("missing-host");
   await page.getByRole("textbox", { name: "Search patterns" }).press("Enter");
