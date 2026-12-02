@@ -1,0 +1,41 @@
+export type Action = "DROP" | "WOULD_DROP";
+export type Direction = "ingress" | "egress";
+export type Reason = "default-deny" | "rule-deny" | "malformed" | "unsupported-or-fragment" | "state-table-full" | "policy-unavailable";
+
+export interface Endpoint {
+  ip: string | null;
+  port: number | null;
+}
+
+export interface DropEvent {
+  event_id: string;
+  timestamp: string;
+  received_at: string;
+  hostname: string;
+  interface: string;
+  action: Action;
+  direction: Direction;
+  ip_version: 4 | 6 | null;
+  source: Endpoint;
+  destination: Endpoint;
+  protocol: number | null;
+  tcp_flags?: string[];
+  packet_bytes: number;
+  rule_id: string;
+  policy_generation: number;
+  reason: Reason;
+}
+
+export interface Summary {
+  total: number;
+  dropped: number;
+  would_drop: number;
+  hosts: number;
+}
+
+export interface DropResponse {
+  status: "ok";
+  items: DropEvent[];
+  total: number;
+  summary: Summary;
+}

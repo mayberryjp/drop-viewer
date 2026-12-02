@@ -1,0 +1,257 @@
+# Drop Viewer
+
+A small firewall drop receiver and single-page dashboard.
+
+- **Backend:** Python 3.12+, Bottle, Waitress, Pydantic, SQLAlchemy and Alembic.
+- **Storage:** file-backed SQLite, WAL mode, atomic batches, unique event IDs.
+- **Frontend:** Vue 3, TypeScript, Vite, Vuetify, Pinia and Vue Router.
+- **Deployment:** separate non-root API and Nginx containers; one persistent data volume.
+
+The viewer is a compact log table with one search box, refresh, explicit 50-record
+pages, 10-second auto-refresh and full event details. There are no KPI cards or
+dropdown filters. Press Enter to search by host/IP/interface/rule/event ID, or
+Escape to clear. Loading, empty, API-error, retry and stale-data states are visible.
+Auto-refresh pauses beyond page one, in hidden tabs, and while inspecting an event.
+
+## Run with Docker (PowerShell)
+
+Run these commands from the project root. Choose a token once and save it securely
+for your exporter; do not generate a different one every time you restart the app.
+
+```powershell
+$env:INGEST_TOKEN = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)); $env:TZ = "Asia/Tokyo";
+docker build -t drop-viewer-backend:dev .\backend; if ($LASTEXITCODE -ne 0) { throw "Backend image build failed" };
+docker build -t drop-viewer-frontend:dev .\frontend; if ($LASTEXITCODE -ne 0) { throw "Frontend image build failed" };
+docker compose -f docker-compose.backend.yml up -d;
+```
+
+Set `BACKEND_URL` to your backend's actual address, reachable **from the frontend
+container**, then start the frontend:
+
+```powershell
+docker compose -f docker-compose.frontend.yml up -d;
+```
+
+For example, set `$env:BACKEND_URL` in the shell before that command. Use an HTTP
+or HTTPS origin including the API port if needed, without a path or trailing slash.
+There is deliberately no default backend hostname, IP address or shared network.
+
+Open **http://localhost:3030**. Send exporter batches to
+**http://localhost:8000/v1/firewall/drops** with your bearer token.
+The same API path is also proxied on frontend port 3030.
+
+Deployment is split into `docker-compose.backend.yml` and
+`docker-compose.frontend.yml`; no `.env` file is needed. Both reference already-built
+images. SQLite is embedded in the backend, with its own persistent volume.
+Optional security overrides, capability settings, restart policies, and settings
+that duplicate API defaults are omitted.
+
+The files use different project names and independent networks. They can run on
+different hosts. Configure routing, published API binding and firewall access for
+your deployment; the frontend reaches the API only through `BACKEND_URL`.
+Start the backend before the frontend so Nginx can resolve its configured address.
+
+The Docker publish workflow runs quality checks and builds both images on `main` and on manual dispatch,
+using the supplied standards' Docker Hub namespace (`mayberry4477`) and immutable
+commit-SHA tags alongside `latest`. Configure `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN` as repository secrets before enabling publishing; change the
+namespace if needed. No separate backend CI workflow is included, per the standards.
+
+### Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `INGEST_TOKEN` | Required | At least 32 ASCII characters; authenticates ingestion only. Use a securely generated token. |
+| `TZ` | `Asia/Tokyo` in Compose | Container-local timezone used for API arrival timestamps; set any installed IANA timezone. |
+| `API_PORT` | `8000` | Published backend port. |
+| `WEB_PORT` | `3030` | Published frontend port. |
+| `DATABASE_URL` | `sqlite:////data/drops.db` in Compose | Backend file-backed SQLite URL. Local Python default: `sqlite:///drops.db`. |
+| `API_LISTEN_ADDRESS` | `0.0.0.0` in Compose | API bind address inside the container. Local Python default: `127.0.0.1`. |
+| `MAX_BODY_BYTES` | `2097152` | API default and frontend Compose setting; keep both aligned if changing the ceiling. |
+| `LOG_LEVEL` | `INFO` | API default; add to backend Compose environment if needed. |
+| `BACKEND_URL` | Required | HTTP(S) API origin reachable from the frontend container, with no path or trailing slash. |
+
+`TZ`, `INGEST_TOKEN`, `API_PORT`, `WEB_PORT`, and `BACKEND_URL` support shell overrides.
+Change the remaining values in the relevant Compose file; add API overrides only
+when needed. Recreate containers after changes.
+The frontend contains no tokens, credentials or hardcoded production hostnames.
+
+**Private network only:** GET/read access is deliberately unauthenticated.
+Published ports bind to `127.0.0.1` by default. To receive logs from another host,
+change the API binding to a specific private interface, restrict it with firewall
+rules, and use an HTTPS reverse proxy. Do not expose either port publicly without
+adding viewer access control. CORS allows all origins per the supplied standards;
+it is not an access-control mechanism.
+
+## Ingestion contract
+
+`POST /v1/firewall/drops`
+
+```http
+Content-Type: application/json
+Authorization: Bearer <INGEST_TOKEN>
+```
+
+```json
+{
+  "schema_version": 1,
+  "events": [
+    {
+      "event_id": "ea39c6c0-7de7-47cb-b8d7-258978501edf",
+      "timestamp": "2026-12-02T09:00:00.123456789Z",
+      "hostname": "docker-host-01",
+      "interface": "veth_app",
+      "action": "DROP",
+      "direction": "ingress",
+      "ip_version": 4,
+      "source": { "ip": "10.0.0.2", "port": 42000 },
+      "destination": { "ip": "203.0.113.10", "port": 443 },
+      "protocol": 6,
+      "tcp_flags": ["SYN"],
+      "packet_bytes": 60,
+      "rule_id": "deny-external-https",
+      "policy_generation": 1,
+      "reason": "rule-deny"
+    }
+  ]
+}
+```
+
+- Every event in a batch is validated before any inserts; inserts commit together.
+- 1-500 events per request; more than 500 or an oversized body returns **413**.
+- **204**, with no body, means the complete batch committed, including duplicate IDs.
+- Event IDs are UUIDs, normalized before deduplication. Retrying an accepted event
+  never changes its payload or original arrival time: **first accepted record wins**.
+- **400** rejects malformed JSON, unsupported schema versions, extra fields, invalid
+  events, non-JSON content types, and empty batches. No partial acceptance.
+- **401** with `WWW-Authenticate: Bearer` rejects missing or invalid credentials.
+- **503** with `Retry-After: 5` reports database failures; the batch is rolled back.
+  Exporters should retry transient 5xx failures with backoff.
+- No application rate limiter is enabled. If a deployment proxy emits **429**,
+  exporters should honor its `Retry-After`.
+- Fields are strict (no string-to-number or boolean-to-integer coercion).
+  Ports: 0-65535; protocol: 0-255; bytes/generation: nonnegative integers.
+  Nullable fields must be explicitly present. `tcp_flags` is optional for TCP
+  and must be omitted for non-TCP; only the eight documented, unique flags are accepted.
+  IP addresses are validated and must match a supplied `ip_version`.
+- Valid reasons: `default-deny`, `rule-deny`, `malformed`,
+  `unsupported-or-fragment`, `state-table-full`, `policy-unavailable`.
+- Direction follows the exporter contract: **ingress = container to network**,
+  **egress = network to container**.
+
+### Timestamps
+
+The API adds `received_at`: its arrival time in the backend container's local
+timezone, stored as an ISO8601 string with the numeric UTC offset, not a naive
+SQLite datetime. The UI displays this value without changing timezones.
+Changing `TZ` affects future arrivals only; existing offsets remain unchanged.
+
+The exporter's `timestamp` is retained separately, unchanged, including up to
+nine fractional digits. It describes packet time, not API arrival time.
+UTC RFC3339 timestamps ending in `Z` or `+00:00` are accepted. A zero-padded
+nanosecond key supports exact event-time filtering without SQLite/JavaScript
+datetime precision loss.
+
+## Read API
+
+`GET /v1/firewall/drops` returns:
+
+```json
+{
+  "status": "ok",
+  "items": [],
+  "total": 0,
+  "summary": { "total": 0, "dropped": 0, "would_drop": 0, "hosts": 0 }
+}
+```
+
+Each item contains the original event plus `received_at`. All counts refer to
+the entire filtered result, not just the current page. Results are ordered by
+insertion ID, newest arrival first. Supported query parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `search` | Literal substring of hostname, interface, source/destination IP, rule ID or event ID. |
+| `hostname` | Exact hostname. |
+| `action`, `direction`, `reason` | Exact documented enum value. |
+| `protocol` | IP protocol number, 0-255. |
+| `since`, `until` | Inclusive **packet-time** bounds, UTC RFC3339, nanosecond precision. |
+| `limit` | Opt-in page size, 1-1000. |
+| `offset` | Opt-in nonnegative offset. |
+
+Per the backend standards, omitting pagination returns all matching records.
+The SPA always explicitly requests 50 records. Offset pagination can shift when
+new events arrive; refresh or return to page one to see the newest records.
+
+`GET /health` checks the process; `GET /ready` checks the owned SQLite table.
+JSON error envelope: `status`, `code`, `error`, and optional `detail`.
+Request logs include method, path, status, duration and a generated request ID,
+never authorization headers or event payloads.
+
+## Local development (PowerShell)
+
+Install Python 3.12+ and Node.js 24 LTS (Node.js 22.12+ also supports this Vite version).
+Run from the project root:
+
+```powershell
+py -3.13 -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e ".\backend[dev]";
+Set-Location frontend; npm ci; Set-Location ..;
+```
+
+Start the backend in one terminal. Migrations run before Waitress starts;
+failure prevents startup. **Run backend commands from the backend directory**
+so Alembic can find its migration configuration.
+
+```powershell
+$env:INGEST_TOKEN = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)); Set-Location backend; ..\.venv\Scripts\python.exe -m drop_viewer.main;
+```
+
+Then start the frontend in another terminal:
+
+```powershell
+Set-Location frontend; npm run dev;
+```
+
+Vite proxies `/v1` to `127.0.0.1:8000` locally. In production Nginx proxies
+to `BACKEND_URL`. VS Code tasks are provided for running/building the components
+and running backend tests; the backend task requires `INGEST_TOKEN` in its environment.
+`BUILD_SOURCEMAPS=true` enables frontend sourcemaps at build time (off by default).
+
+### Quality checks
+
+Backend, from the project root:
+
+```powershell
+Set-Location backend; ..\.venv\Scripts\python.exe -m ruff check .; ..\.venv\Scripts\python.exe -m mypy src; ..\.venv\Scripts\python.exe -m bandit -r src; ..\.venv\Scripts\python.exe -m pytest; Set-Location ..;
+```
+
+Frontend, from the project root:
+
+```powershell
+Set-Location frontend; npm run lint; npm run typecheck; npm run test:unit; npm run build; npx playwright install chromium; npm run test:e2e; Set-Location ..;
+```
+
+Browser tests start their own Vite server and mock API responses for deterministic
+view/details/filter/error/retry checks. Set `E2E_BASE_URL` to test an existing
+frontend instead. Backend tests use isolated temporary SQLite files and actual
+Alembic migrations, including concurrent retries and transaction rollback.
+
+## Operations and data
+
+- The named volume `drop-viewer-backend_drop-data` contains the SQLite database and WAL files.
+  No retention policy silently deletes records; monitor disk usage.
+- Run one backend replica for this SQLite deployment. This is a small-host
+  dashboard, not a distributed high-throughput log analytics system.
+- Back up with SQLite's online backup API, or stop the backend before copying
+  the database. Do not copy only the main file while WAL writes are active.
+- Run `docker compose -f docker-compose.backend.yml stop` and
+  `docker compose -f docker-compose.frontend.yml stop` separately to stop services.
+  Replace `stop` with `down` to remove each project's containers/network while
+  preserving the backend volume.
+  Do not remove the data volume unless you intend to delete the records.
+- To roll out changes: back up, rebuild images and rerun each component's startup command.
+  The initial Alembic migration is `0001`; later schema changes need new migrations.
+- Rollback: stop writers, restore a compatible database backup and previous images.
+- Supervisor is unnecessary: each container has one long-running process, and
+  migrations run synchronously before the API to prevent startup races.
+- PostgreSQL-specific schemas/drivers and worker infrastructure are intentionally omitted.

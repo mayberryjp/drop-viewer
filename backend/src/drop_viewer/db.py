@@ -1,0 +1,78 @@
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+from alembic.config import Config
+from sqlalchemy import (
+    JSON,
+    Column,
+    Connection,
+    Engine,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    event,
+)
+
+from alembic import command
+
+metadata = MetaData()
+drops = Table(
+    "drop_viewer_events",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("event_id", String, nullable=False, unique=True),
+    Column("timestamp_key", String, nullable=False),
+    Column("received_at", String, nullable=False),
+    Column("hostname", String, nullable=False),
+    Column("interface", String, nullable=False),
+    Column("action", String, nullable=False),
+    Column("direction", String, nullable=False),
+    Column("reason", String, nullable=False),
+    Column("source_ip", String),
+    Column("destination_ip", String),
+    Column("rule_id", String, nullable=False),
+    Column("protocol", Integer),
+    Column("payload", JSON, nullable=False),
+)
+Index("ix_drop_viewer_timestamp", drops.c.timestamp_key)
+Index("ix_drop_viewer_host_id", drops.c.hostname, drops.c.id)
+Index("ix_drop_viewer_action_id", drops.c.action, drops.c.id)
+
+
+def create_database(url: str) -> Engine:
+    engine = create_engine(
+        url, connect_args={"timeout": 10, "check_same_thread": False}, hide_parameters=True
+    )
+
+    @event.listens_for(engine, "connect")
+    def configure_sqlite(connection: sqlite3.Connection, _record: Any) -> None:
+        # Override sqlite3 legacy mode so reads share a real transaction too.
+        connection.isolation_level = None
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA busy_timeout=10000")
+
+    @event.listens_for(engine, "begin")
+    def begin_transaction(connection: Connection) -> None:
+        connection.exec_driver_sql("BEGIN")
+
+    return engine
+
+
+def migrate(engine: Engine) -> None:
+    from pathlib import Path
+
+    root = Path.cwd()
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "alembic"))
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+
+
+def arrival_time() -> str:
+    return datetime.now().astimezone().isoformat(timespec="microseconds")

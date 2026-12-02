@@ -1,0 +1,123 @@
+import hmac
+import json
+from typing import Any, get_args
+
+from bottle import Bottle, HTTPError, request, response
+from pydantic import ValidationError
+from sqlalchemy import Engine, select
+
+from drop_viewer import repository
+from drop_viewer.config import Settings
+from drop_viewer.db import drops
+from drop_viewer.schemas import Action, Direction, DropBatch, Reason, timestamp_key
+
+
+def fail(status: int, code: str, message: str, detail: str = "") -> HTTPError:
+    return HTTPError(status, {"status": "error", "code": code, "error": message, "detail": detail})
+
+
+def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
+    def health() -> dict[str, str]:
+        return {"status": "ok", "service": "drop-viewer"}
+
+    def ready() -> dict[str, str]:
+        with engine.connect() as connection:
+            connection.execute(select(drops.c.id).limit(1))
+        return {"status": "ok"}
+
+    def receive_drops() -> str:
+        auth = request.environ.get("HTTP_AUTHORIZATION", "")
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(
+            token.encode("utf-8"), settings.ingest_token.get_secret_value().encode("ascii")
+        ):
+            error = fail(401, "unauthenticated", "A valid bearer token is required")
+            error.set_header("WWW-Authenticate", "Bearer")
+            raise error
+        if request.content_type.split(";", 1)[0].strip().lower() != "application/json":
+            raise fail(400, "invalid_content_type", "Content-Type must be application/json")
+        length = request.content_length
+        if length > settings.max_body_bytes:
+            raise fail(413, "batch_too_large", "Request body exceeds MAX_BODY_BYTES")
+        stream = request.environ["wsgi.input"]
+        if length < 0 and not request.environ.get("wsgi.input_terminated"):
+            raise fail(400, "invalid_body", "Content-Length is required")
+        body = stream.read(
+            min(length, settings.max_body_bytes + 1) if length >= 0 else settings.max_body_bytes + 1
+        )
+        if len(body) > settings.max_body_bytes:
+            raise fail(413, "batch_too_large", "Request body exceeds MAX_BODY_BYTES")
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+            raise fail(400, "invalid_json", "Request body must be valid JSON") from exc
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("events"), list)
+            and len(data["events"]) > 500
+        ):
+            raise fail(413, "batch_too_large", "A batch may contain at most 500 events")
+        try:
+            batch = DropBatch.model_validate(data)
+        except ValidationError as exc:
+            details = "; ".join(
+                f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+                for error in exc.errors(include_input=False, include_context=False)[:10]
+            )
+            raise fail(400, "validation_error", "Invalid schema or events", details) from exc
+        repository.save_batch(engine, batch, request.environ["drop_viewer.received_at"])
+        response.status = 204
+        return ""
+
+    def get_drops() -> dict[str, Any]:
+        def integer(name: str, minimum: int, maximum: int | None = None) -> int | None:
+            raw = request.query.get(name)
+            if raw is None:
+                return None
+            try:
+                value = int(raw)
+            except ValueError as exc:
+                raise fail(400, "invalid_filter", f"{name} must be an integer") from exc
+            if value < minimum or (maximum is not None and value > maximum):
+                raise fail(400, "invalid_filter", f"{name} is outside the allowed range")
+            return value
+
+        def choice(name: str, allowed: tuple[str, ...]) -> str | None:
+            value: str | None = request.query.get(name)
+            if value is not None and value not in allowed:
+                raise fail(400, "invalid_filter", f"Invalid {name}")
+            return value
+
+        since: str | None = request.query.get("since")
+        until: str | None = request.query.get("until")
+        try:
+            if since is not None:
+                timestamp_key(since)
+            if until is not None:
+                timestamp_key(until)
+            if (
+                since is not None
+                and until is not None
+                and timestamp_key(since) > timestamp_key(until)
+            ):
+                raise ValueError("since must not be later than until")
+        except ValueError as exc:
+            raise fail(400, "invalid_filter", "Invalid time range", str(exc)) from exc
+        return repository.list_drops(
+            engine,
+            limit=integer("limit", 1, 1000),
+            offset=integer("offset", 0) or 0,
+            search=request.query.get("search", ""),
+            action=choice("action", get_args(Action)),
+            direction=choice("direction", get_args(Direction)),
+            reason=choice("reason", get_args(Reason)),
+            hostname=request.query.get("hostname"),
+            protocol=integer("protocol", 0, 255),
+            since=since,
+            until=until,
+        )
+
+    app.get("/health")(health)
+    app.get("/ready")(ready)
+    app.post("/v1/firewall/drops")(receive_drops)
+    app.get("/v1/firewall/drops")(get_drops)

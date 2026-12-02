@@ -1,0 +1,1 @@
+"""Firewall drop receiver."""

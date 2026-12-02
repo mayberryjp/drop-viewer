@@ -1,0 +1,10 @@
+name: drop-viewer-frontend
+
+services:
+  frontend:
+    image: drop-viewer-frontend:dev
+    environment:
+      BACKEND_URL: ${BACKEND_URL:?Set BACKEND_URL to the API URL reachable from the frontend container}
+      MAX_BODY_BYTES: "2097152"
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3030}:8080"

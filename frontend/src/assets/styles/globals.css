@@ -1,0 +1,27 @@
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-synthesis: none;
+  color-scheme: dark;
+}
+
+body { margin: 0; min-width: 360px; }
+.app-shell { max-width: 1640px; margin: auto; padding: 24px; }
+.muted { opacity: 0.65; }
+.mono { font-family: Consolas, "Courier New", monospace; font-size: 0.83rem; }
+.v-card { border-color: rgba(var(--v-theme-on-surface), 0.12) !important; }
+.v-table { background: transparent !important; }
+.v-table th { white-space: nowrap; text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.68rem !important; }
+.v-table td { white-space: nowrap; height: 56px !important; }
+.event-row:hover { background: rgba(var(--v-theme-primary), 0.04); }
+.endpoint { display: flex; flex-direction: column; gap: 4px; }
+.details-json { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; }
+.v-btn { text-transform: none !important; letter-spacing: normal !important; }
+.log-toolbar { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+.log-toolbar .v-input { flex: 1 1 240px; max-width: 480px; }
+.title-row { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
+.direction-label { font-size: 0.72rem; }
+
+@media (max-width: 600px) {
+  .app-shell { padding: 16px; }
+  .log-toolbar { gap: 10px; }
+}
