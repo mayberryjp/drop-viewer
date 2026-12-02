@@ -1,17 +1,19 @@
 import { api } from "@/services/api";
-import type { DropResponse } from "@/types/domain";
+import type { PatternResponse, PatternSort } from "@/types/domain";
 
 export async function listDrops(
   search: string,
   limit: number,
   offset: number,
   signal: AbortSignal,
-): Promise<DropResponse> {
+  sort: PatternSort,
+): Promise<PatternResponse> {
   const params = {
     limit,
     offset,
     search: search.trim() || undefined,
+    sort,
   };
-  const response = await api.get<DropResponse>("/firewall/drops", { params, signal });
+  const response = await api.get<PatternResponse>("/firewall/drop-patterns", { params, signal });
   return response.data;
 }

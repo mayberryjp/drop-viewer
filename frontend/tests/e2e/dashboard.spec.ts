@@ -10,33 +10,36 @@ const event = {
   packet_bytes: 60, rule_id: "deny-external-https", policy_generation: 1, reason: "rule-deny",
 };
 const data = {
-  status: "ok", items: [event], total: 1,
-  summary: { total: 1, dropped: 1, would_drop: 0, hosts: 1 },
+  status: "ok", items: [{
+    client_ip: event.source.ip, server_ip: event.destination.ip, server_port: 443,
+    count: 1234, first_seen: event.timestamp, last_seen: event.timestamp, sample: event,
+  }], total: 1,
+  summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
 
-test("view a simple log table, inspect a record and search", async ({ page }) => {
-  await page.route("**/v1/firewall/drops?**", route => {
+test("view ranked patterns, inspect a sample and search", async ({ page }) => {
+  await page.route("**/v1/firewall/drop-patterns?**", route => {
     const search = new URL(route.request().url()).searchParams.get("search");
     return route.fulfill({ json: search ? { ...data, items: [], total: 0, summary: { total: 0, dropped: 0, would_drop: 0, hosts: 0 } } : data });
   });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Firewall drops", exact: true })).toBeVisible();
-  await expect(page.getByRole("combobox")).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Matching event summary" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Firewall drop patterns", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
+  await expect(page.locator("footer")).toContainText("1 patterns / 1,234 occurrences");
   await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
-  await page.getByRole("button", { name: `View event ${event.event_id}` }).click();
+  await page.getByRole("button", { name: `View sample event ${event.event_id}` }).click();
   await expect(page.getByRole("dialog").locator("p").filter({ hasText: "Packet timestamp" })).toContainText(event.timestamp);
   await page.getByRole("button", { name: "Close event details" }).click();
-  await page.getByRole("textbox", { name: "Search logs" }).fill("missing-host");
-  await page.getByRole("textbox", { name: "Search logs" }).press("Enter");
-  await expect(page.getByRole("heading", { name: "No matching firewall drops" })).toBeVisible();
-  await page.getByRole("textbox", { name: "Search logs" }).press("Escape");
+  await page.getByRole("textbox", { name: "Search patterns" }).fill("missing-host");
+  await page.getByRole("textbox", { name: "Search patterns" }).press("Enter");
+  await expect(page.getByRole("heading", { name: "No matching drop patterns" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Search patterns" }).press("Escape");
   await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
 });
 
 test("show API failure and retry successfully", async ({ page }) => {
   let failed = true;
-  await page.route("**/v1/firewall/drops?**", route => route.fulfill(
+  await page.route("**/v1/firewall/drop-patterns?**", route => route.fulfill(
     failed ? { status: 503, json: { error: "Database unavailable" } } : { json: data },
   ));
   await page.goto("/");
@@ -45,4 +48,30 @@ test("show API failure and retry successfully", async ({ page }) => {
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("switch sorting and paginate ranked patterns on the server", async ({ page }) => {
+  await page.route("**/v1/firewall/drop-patterns?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const recent = params.get("sort") === "last_seen";
+    const secondPage = params.get("offset") === "50";
+    const item = data.items[0]!;
+    return route.fulfill({ json: {
+      ...data, total: 51,
+      items: [{
+        ...item, count: recent ? 2 : 1234,
+        sample: { ...event, hostname: secondPage ? "page-two" : recent ? "recent-host" : event.hostname },
+      }],
+    } });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("cell", { name: "docker-host-01 veth_app" })).toBeVisible();
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "page-two veth_app" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "51", exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Sort patterns" }).press("ArrowDown");
+  await page.getByRole("option", { name: "Most recently seen" }).click();
+  await expect(page.getByRole("cell", { name: "recent-host veth_app" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "1", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "2", exact: true })).toBeVisible();
 });

@@ -39,3 +39,22 @@ export interface DropResponse {
   total: number;
   summary: Summary;
 }
+
+export type PatternSort = "count" | "last_seen";
+
+export interface DropPattern {
+  client_ip: string | null;
+  server_ip: string | null;
+  server_port: number | null;
+  count: number;
+  first_seen: string;
+  last_seen: string;
+  sample: DropEvent;
+}
+
+export interface PatternResponse {
+  status: "ok";
+  items: DropPattern[];
+  total: number;
+  summary: Summary;
+}

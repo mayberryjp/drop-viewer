@@ -7,7 +7,7 @@ import { useDropsStore } from "@/stores/drops";
 import type { DropEvent } from "@/types/domain";
 
 const store = useDropsStore();
-const { items, total, loading, error, page, updatedAt } = storeToRefs(store);
+const { items, total, occurrences, sort, loading, error, page, updatedAt } = storeToRefs(store);
 const selected = ref<DropEvent | null>(null);
 const search = ref<string | null>(store.search);
 const pages = computed(() => Math.max(1, Math.ceil(total.value / store.pageSize)));
@@ -34,7 +34,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
   <div class="app-shell">
     <header class="title-row mb-4">
       <h1 class="text-h5 font-weight-medium">
-        Firewall drops
+        Firewall drop patterns
       </h1>
       <v-btn
         variant="text"
@@ -53,14 +53,29 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
       >
         <v-text-field
           v-model="search"
-          label="Search logs"
+          label="Search patterns"
           placeholder="Host, IP, interface or rule"
           prepend-inner-icon="mdi-magnify"
           clearable
           @click:clear="clearSearch"
           @keydown.esc="clearSearch"
         />
-        <span class="text-caption muted">Newest first / refreshes every 10s</span>
+        <v-btn
+          type="submit"
+          variant="tonal"
+        >
+          Search
+        </v-btn>
+        <v-select
+          :model-value="sort"
+          label="Sort patterns"
+          :items="[
+            { title: 'Most commonly seen', value: 'count' },
+            { title: 'Most recently seen', value: 'last_seen' },
+          ]"
+          @update:model-value="store.applySort($event)"
+        />
+        <span class="text-caption muted">Refreshes every 10s</span>
       </form>
       <v-divider />
       <v-progress-linear
@@ -98,15 +113,16 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         role="status"
       >
         <h2 class="text-body-1 mb-2">
-          No matching firewall drops
+          No matching drop patterns
         </h2>
         <p class="text-body-2 muted">
-          Waiting for logs, or try a different search.
+          Waiting for events, or try a different search.
         </p>
       </div>
       <DropTable
         v-if="items.length"
         :items="items"
+        :rank-offset="(page - 1) * store.pageSize"
         @select="selected = $event"
       />
       <div
@@ -114,7 +130,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         class="pa-8 text-center muted"
         role="status"
       >
-        Loading logs...
+        Loading patterns...
       </div>
       <v-divider />
       <footer class="title-row px-4 py-3">
@@ -122,7 +138,8 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           class="text-caption muted"
           aria-live="polite"
         >
-          {{ first }}-{{ first ? first + items.length - 1 : 0 }} of {{ total.toLocaleString() }} logs
+          {{ first }}-{{ first ? first + items.length - 1 : 0 }} of {{ total.toLocaleString() }} patterns
+          / {{ occurrences.toLocaleString() }} occurrences
           <span v-if="updatedAt"> / Updated {{ updatedAt }}</span>
           <span v-if="page > 1"> / Auto-refresh paused beyond page 1</span>
         </div>
@@ -138,7 +155,9 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
       </footer>
     </v-card>
     <p class="text-caption muted mt-3">
-      Times are local to the API container. Ingress: container to network. Egress: network to container.
+      Lower port identifies the inferred destination; client ports and flow direction are combined.
+      Equal or missing ports keep the recorded endpoints. First/last seen use packet time (UTC).
+      Details show one sample event; its arrival time is local to the API container.
     </p>
     <EventDetails
       :event="selected"

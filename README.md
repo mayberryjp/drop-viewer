@@ -7,11 +7,16 @@ A small firewall drop receiver and single-page dashboard.
 - **Frontend:** Vue 3, TypeScript, Vite, Vuetify, Pinia and Vue Router.
 - **Deployment:** separate non-root API and Nginx containers; one persistent data volume.
 
-The viewer is a compact log table with one search box, refresh, explicit 50-record
-pages, 10-second auto-refresh and full event details. There are no KPI cards or
-dropdown filters. Press Enter to search by host/IP/interface/rule/event ID, or
-Escape to clear. Loading, empty, API-error, retry and stale-data states are visible.
-Auto-refresh pauses beyond page one, in hidden tabs, and while inspecting an event.
+The viewer ranks aggregated connection drop patterns, not individual log lines.
+Each row shows its occurrence count, inferred client and destination/service,
+first/last seen packet times, and drop rule/reason. Sort by **Most commonly seen**
+(the default) or **Most recently seen**. Aggregation and sorting happen in SQLite
+across all matching events before applying the explicit 50-pattern pages.
+One sample event remains available for full details.
+Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
+Loading, empty, API-error, retry and stale-data states are visible.
+Ten-second auto-refresh pauses beyond page one, in hidden tabs, and while
+inspecting a sample event.
 
 ## Run with Docker (PowerShell)
 
@@ -154,6 +159,60 @@ datetime precision loss.
 
 ## Read API
 
+### Aggregated connection patterns
+
+`GET /v1/firewall/drop-patterns` powers the dashboard:
+
+```json
+{
+  "status": "ok",
+  "items": [
+    {
+      "client_ip": "10.0.0.2",
+      "server_ip": "203.0.113.10",
+      "server_port": 443,
+      "count": 1234,
+      "first_seen": "2026-12-02T09:00:00.123456789Z",
+      "last_seen": "2026-12-02T10:00:00.000000000Z",
+      "sample": {}
+    }
+  ],
+  "total": 1,
+  "summary": { "total": 1234, "dropped": 1234, "would_drop": 0, "hosts": 1 }
+}
+```
+
+`sample` above is abbreviated: it contains a complete original event plus
+`received_at`, using the most recently inserted matching event in that pattern.
+`total` counts patterns; `summary` counts matching events, not patterns.
+
+- If both ports are known, the endpoint with the lower port is inferred to be
+  the destination/server. Reverse packets are flipped into that orientation.
+  The client port is excluded from grouping, so changing ephemeral ports merge.
+- Equal or missing ports retain the recorded source/destination orientation.
+  Port zero is a known port. This is a heuristic, not authoritative service
+  detection; unusual high-port services may be inferred incorrectly.
+- A pattern groups by client IP, server IP/port, protocol, IP version, hostname,
+  interface, action, rule ID and reason. Flow direction, TCP flags, packet size,
+  policy generation and client port do not split patterns.
+- Occurrences count unique accepted event IDs; retrying the same ID cannot
+  inflate counts. Existing stored events are included without a migration.
+- `first_seen` and `last_seen` are minimum/maximum **packet times**, normalized
+  to UTC with nanosecond precision, not arrival times.
+- `sort=count` (default) ranks by occurrences descending, then last seen.
+  `sort=last_seen` ranks by last seen descending, then occurrences.
+  The newest sample insertion ID breaks remaining ties deterministically.
+- All filters and pagination parameters in the raw API table below also apply.
+  Filtering happens **before** grouping; counts and first/last seen reflect only
+  matching events. For example, an event-ID search narrows a pattern to that event.
+- Omitting pagination returns all patterns. The dashboard requests 50 at a time.
+  The page, pattern count and event summary share one database snapshot.
+
+Aggregation is computed from stored events on demand; no retention window or
+client-side page sampling is applied. Large databases may need query tuning.
+
+### Raw events (compatibility / diagnostics)
+
 `GET /v1/firewall/drops` returns:
 
 ```json
@@ -180,7 +239,8 @@ insertion ID, newest arrival first. Supported query parameters:
 | `offset` | Opt-in nonnegative offset. |
 
 Per the backend standards, omitting pagination returns all matching records.
-The SPA always explicitly requests 50 records. Offset pagination can shift when
+The raw endpoint remains available for diagnostics; the SPA uses patterns instead.
+Offset pagination can shift when
 new events arrive; refresh or return to page one to see the newest records.
 
 `GET /health` checks the process; `GET /ready` checks the owned SQLite table.
@@ -232,7 +292,8 @@ Set-Location frontend; npm run lint; npm run typecheck; npm run test:unit; npm r
 ```
 
 Browser tests start their own Vite server and mock API responses for deterministic
-view/details/filter/error/retry checks. Set `E2E_BASE_URL` to test an existing
+aggregate-table/sort/pagination/sample-details/search/error/retry checks.
+Set `E2E_BASE_URL` to test an existing
 frontend instead. Backend tests use isolated temporary SQLite files and actual
 Alembic migrations, including concurrent retries and transaction rollback.
 

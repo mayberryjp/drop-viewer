@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { DropEvent } from "@/types/domain";
-defineProps<{ items: DropEvent[] }>();
+import type { DropEvent, DropPattern } from "@/types/domain";
+defineProps<{ items: DropPattern[]; rankOffset: number }>();
 const emit = defineEmits<{ select: [event: DropEvent] }>();
 
 function protocolName(protocol: number | null): string {
@@ -11,11 +11,17 @@ function protocolName(protocol: number | null): string {
 </script>
 
 <template>
-  <v-table aria-label="Firewall drop records">
+  <v-table aria-label="Ranked firewall drop patterns">
     <thead>
       <tr>
         <th scope="col">
-          Received / container time
+          Rank
+        </th>
+        <th scope="col">
+          Occurrences
+        </th>
+        <th scope="col">
+          Last / first seen (UTC)
         </th>
         <th scope="col">
           Host / interface
@@ -24,10 +30,10 @@ function protocolName(protocol: number | null): string {
           Action
         </th>
         <th scope="col">
-          Source
+          Client IP
         </th>
         <th scope="col">
-          Destination
+          Destination / service
         </th>
         <th scope="col">
           Protocol
@@ -36,67 +42,63 @@ function protocolName(protocol: number | null): string {
           Rule / reason
         </th>
         <th scope="col">
-          <span class="text-no-wrap">Details</span>
+          Sample
         </th>
       </tr>
     </thead>
     <tbody>
       <tr
-        v-for="event in items"
-        :key="event.event_id"
+        v-for="(pattern, index) in items"
+        :key="pattern.sample.event_id"
         class="event-row"
       >
+        <td>{{ rankOffset + index + 1 }}</td>
+        <td class="font-weight-bold">
+          {{ pattern.count.toLocaleString() }}
+        </td>
         <td>
           <div class="mono">
-            {{ event.received_at.slice(0, 10) }}
+            {{ pattern.last_seen }}
           </div>
           <div class="mono muted">
-            {{ event.received_at.slice(11) }}
+            {{ pattern.first_seen }}
           </div>
         </td>
         <td>
           <div class="text-body-2">
-            {{ event.hostname }}
+            {{ pattern.sample.hostname }}
           </div>
           <div class="mono muted">
-            {{ event.interface }}
+            {{ pattern.sample.interface }}
           </div>
         </td>
         <td>
           <v-chip
-            :color="event.action === 'DROP' ? 'error' : 'warning'"
+            :color="pattern.sample.action === 'DROP' ? 'error' : 'warning'"
             size="small"
             variant="tonal"
           >
-            {{ event.action === 'DROP' ? 'DROP' : 'WOULD DROP' }}
+            {{ pattern.sample.action === 'DROP' ? 'DROP' : 'WOULD DROP' }}
           </v-chip>
-          <div class="direction-label muted mt-1">
-            {{ event.direction }}
-          </div>
+        </td>
+        <td class="mono">
+          {{ pattern.client_ip ?? 'Unavailable' }}
         </td>
         <td>
           <div class="endpoint mono">
-            <span>{{ event.source.ip ?? 'Unavailable' }}</span><span class="muted">port {{ event.source.port ?? '-' }}</span>
+            <span>{{ pattern.server_ip ?? 'Unavailable' }}</span>
+            <span class="muted">port {{ pattern.server_port ?? '-' }}</span>
           </div>
         </td>
-        <td>
-          <div class="endpoint mono">
-            <span>{{ event.destination.ip ?? 'Unavailable' }}</span><span class="muted">port {{ event.destination.port ?? '-' }}</span>
-          </div>
-        </td>
-        <td>
-          <div class="mono">
-            {{ protocolName(event.protocol) }}
-          </div>
-          <div class="mono muted">
-            {{ event.tcp_flags?.join(', ') || `${event.packet_bytes} B` }}
-          </div>
+        <td class="mono">
+          {{ protocolName(pattern.sample.protocol) }}
         </td>
         <td>
           <div class="mono">
-            {{ event.rule_id }}
-          </div><div class="text-caption muted">
-            {{ event.reason }}
+            {{ pattern.sample.rule_id }}
+          </div>
+          <div class="text-caption muted">
+            {{ pattern.sample.reason }}
           </div>
         </td>
         <td>
@@ -104,8 +106,8 @@ function protocolName(protocol: number | null): string {
             icon="mdi-arrow-top-right"
             variant="text"
             size="small"
-            :aria-label="`View event ${event.event_id}`"
-            @click="emit('select', event)"
+            :aria-label="`View sample event ${pattern.sample.event_id}`"
+            @click="emit('select', pattern.sample)"
           />
         </td>
       </tr>

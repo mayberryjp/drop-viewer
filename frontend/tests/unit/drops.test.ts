@@ -4,7 +4,7 @@ import { mount } from "@vue/test-utils";
 import { useDropsStore } from "@/stores/drops";
 import { listDrops } from "@/services/drops";
 import DropTable from "@/components/feature/DropTable.vue";
-import type { DropEvent, DropResponse } from "@/types/domain";
+import type { DropEvent, DropPattern, PatternResponse } from "@/types/domain";
 
 vi.mock("@/services/drops", () => ({ listDrops: vi.fn() }));
 const list = vi.mocked(listDrops);
@@ -26,9 +26,13 @@ const event: DropEvent = {
   policy_generation: 1,
   reason: "default-deny",
 };
-const result: DropResponse = {
-  status: "ok", items: [event], total: 101,
-  summary: { total: 101, dropped: 100, would_drop: 1, hosts: 2 },
+const pattern: DropPattern = {
+  client_ip: "2001:db8::1", server_ip: null, server_port: 0,
+  count: 1500, first_seen: event.timestamp, last_seen: event.timestamp, sample: event,
+};
+const result: PatternResponse = {
+  status: "ok", items: [pattern], total: 101,
+  summary: { total: 2000, dropped: 1999, would_drop: 1, hosts: 2 },
 };
 
 beforeEach(() => {
@@ -42,11 +46,12 @@ describe("drop store", () => {
     const store = useDropsStore();
     store.page = 3;
     await store.load();
-    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal));
+    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count");
     await store.applySearch("host");
     expect(store.page).toBe(1);
-    expect(store.items).toEqual([event]);
+    expect(store.items).toEqual([pattern]);
     expect(store.total).toBe(101);
+    expect(store.occurrences).toBe(2000);
     expect(store.loading).toBe(false);
   });
 
@@ -56,12 +61,12 @@ describe("drop store", () => {
     await store.load();
     await store.load();
     expect(store.error).toBe("Connection failed");
-    expect(store.items).toEqual([event]);
+    expect(store.items).toEqual([pattern]);
     expect(store.loading).toBe(false);
   });
 
   it("does not allow a stale request to overwrite newer results", async () => {
-    let resolveOld: ((value: DropResponse) => void) | undefined;
+    let resolveOld: ((value: PatternResponse) => void) | undefined;
     list.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
     list.mockResolvedValueOnce({ ...result, items: [], total: 0 });
     const store = useDropsStore();
@@ -72,11 +77,22 @@ describe("drop store", () => {
     expect(store.items).toEqual([]);
     expect(store.error).toBeNull();
   });
+
+  it("requests server-side recency sorting and resets pagination", async () => {
+    list.mockResolvedValue(result);
+    const store = useDropsStore();
+    store.page = 3;
+    store.search = "host";
+    await store.applySort("last_seen");
+    expect(store.page).toBe(1);
+    expect(store.sort).toBe("last_seen");
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen");
+  });
 });
 
-it("renders IPv6, port zero, nullable endpoints and emits the selected event", async () => {
+it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details", async () => {
   const wrapper = mount(DropTable, {
-    props: { items: [event] },
+    props: { items: [pattern], rankOffset: 50 },
     global: {
       stubs: {
         VTable: { template: "<table><slot /></table>" },
@@ -88,7 +104,9 @@ it("renders IPv6, port zero, nullable endpoints and emits the selected event", a
   expect(wrapper.text()).toContain("2001:db8::1");
   expect(wrapper.text()).toContain("port 0");
   expect(wrapper.text()).toContain("Unavailable");
-  expect(wrapper.text()).toContain("+09:00");
+  expect(wrapper.text()).toContain("1,500");
+  expect(wrapper.find("tbody td").text()).toBe("51");
+  expect(wrapper.text()).toContain(pattern.last_seen);
   await wrapper.get("button").trigger("click");
   expect(wrapper.emitted("select")?.[0]).toEqual([event]);
 });

@@ -221,3 +221,127 @@ def test_arrival_uses_local_offset() -> None:
     expected = datetime.now().astimezone()
     assert received.utcoffset() == expected.utcoffset()
     assert abs((expected - received).total_seconds()) < 2
+
+
+def test_patterns_normalize_connections_count_retries_and_sort_before_pagination(
+    client: TestApp, event: dict[str, Any]
+) -> None:
+    changed_port = copy.deepcopy(event)
+    changed_port.update(event_id=str(uuid4()), timestamp="2026-12-02T09:00:00.123456788Z")
+    changed_port["source"]["port"] = 51000
+    reverse = copy.deepcopy(event)
+    reverse.update(
+        event_id=str(uuid4()), direction="egress",
+        source=event["destination"], destination=event["source"],
+    )
+    newest = {
+        **event, "event_id": str(uuid4()), "rule_id": "another-rule",
+        "timestamp": "2026-12-02T09:00:00.123456790Z",
+    }
+    send(client, [newest, event, changed_port, reverse, event])
+    result = client.get("/v1/firewall/drop-patterns?limit=1").json
+    assert result["total"] == 2
+    assert result["summary"]["total"] == 4
+    pattern = result["items"][0]
+    assert pattern["count"] == 3
+    assert pattern["client_ip"] == event["source"]["ip"]
+    assert pattern["server_ip"] == event["destination"]["ip"]
+    assert pattern["server_port"] == 443
+    assert pattern["first_seen"] == changed_port["timestamp"]
+    assert pattern["last_seen"] == event["timestamp"]
+    assert pattern["sample"]["event_id"] == reverse["event_id"]
+    assert "received_at" in pattern["sample"]
+    recent = client.get("/v1/firewall/drop-patterns?sort=last_seen&limit=1").json
+    assert recent["items"][0]["sample"]["event_id"] == newest["event_id"]
+    second = client.get("/v1/firewall/drop-patterns?limit=1&offset=1").json
+    assert second["items"] == recent["items"]
+    assert len(client.get("/v1/firewall/drops").json["items"]) == 4
+    assert client.get("/v1/firewall/drop-patterns?sort=invalid", status=400).json["code"] == (
+        "invalid_filter"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("hostname", "another-host"), ("interface", "another-interface"),
+        ("action", "WOULD_DROP"), ("reason", "default-deny"),
+        ("rule_id", "another-rule"), ("protocol", 17),
+        ("source", {"ip": "10.0.0.3", "port": 42000}),
+        ("destination", {"ip": "203.0.113.10", "port": 80}),
+        ("destination", {"ip": "203.0.113.11", "port": 443}),
+    ],
+)
+def test_patterns_keep_distinct_drop_causes_and_connections_separate(
+    client: TestApp, event: dict[str, Any], field: str, value: Any
+) -> None:
+    other = {**event, "event_id": str(uuid4()), field: value}
+    if field == "protocol":
+        del other["tcp_flags"]
+    send(client, [event, other])
+    result = client.get("/v1/firewall/drop-patterns").json
+    assert result["total"] == 2
+    assert [item["count"] for item in result["items"]] == [1, 1]
+
+
+@pytest.mark.parametrize(("source_port", "destination_port"), [
+    (None, None), (None, 443), (42000, None), (443, 443), (42000, 0), (0, 42000),
+])
+def test_pattern_port_edge_cases(
+    client: TestApp, event: dict[str, Any],
+    source_port: int | None, destination_port: int | None,
+) -> None:
+    event["source"]["port"] = source_port
+    event["destination"]["port"] = destination_port
+    send(client, [event])
+    item = client.get("/v1/firewall/drop-patterns").json["items"][0]
+    reverse = (
+        source_port is not None and destination_port is not None
+        and source_port < destination_port
+    )
+    assert item["server_port"] == (source_port if reverse else destination_port)
+    assert item["server_ip"] == event["source" if reverse else "destination"]["ip"]
+
+
+def test_patterns_filter_before_grouping_and_empty_results(
+    client: TestApp, event: dict[str, Any]
+) -> None:
+    empty = client.get("/v1/firewall/drop-patterns").json
+    assert empty["items"] == []
+    assert empty["total"] == empty["summary"]["total"] == 0
+    older = {**event, "event_id": str(uuid4()), "timestamp": "2026-12-02T09:00:00Z"}
+    send(client, [older, event])
+    result = client.get("/v1/firewall/drop-patterns", params={
+        "search": event["destination"]["ip"], "since": event["timestamp"],
+        "until": event["timestamp"], "action": "DROP", "protocol": 6,
+    }).json
+    assert result["total"] == result["items"][0]["count"] == 1
+    assert result["summary"]["total"] == 1
+    assert client.get("/v1/firewall/drop-patterns?search=missing").json["total"] == 0
+
+
+def test_patterns_summary_and_page_share_snapshot(
+    client: TestApp, engine: Engine, event: dict[str, Any]
+) -> None:
+    send(client, [event])
+    second = DropBatch.model_validate({
+        "schema_version": 1,
+        "events": [{**event, "event_id": str(uuid4()), "rule_id": "another-rule"}],
+    })
+    inserted = False
+
+    def insert_after_count(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool
+    ) -> None:
+        nonlocal inserted
+        if statement.startswith("SELECT count(") and not inserted:
+            inserted = True
+            repository.save_batch(engine, second, arrival_time())
+
+    sqlalchemy_event.listen(engine, "after_cursor_execute", insert_after_count)
+    try:
+        result = client.get("/v1/firewall/drop-patterns").json
+        assert result["summary"]["total"] == result["total"] == len(result["items"]) == 1
+    finally:
+        sqlalchemy_event.remove(engine, "after_cursor_execute", insert_after_count)
+    assert client.get("/v1/firewall/drop-patterns").json["total"] == 2

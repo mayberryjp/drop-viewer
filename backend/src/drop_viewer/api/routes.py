@@ -69,7 +69,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
         response.status = 204
         return ""
 
-    def get_drops() -> dict[str, Any]:
+    def get_drops(*, aggregate: bool = False) -> dict[str, Any]:
         def integer(name: str, minimum: int, maximum: int | None = None) -> int | None:
             raw = request.query.get(name)
             if raw is None:
@@ -115,9 +115,15 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
             protocol=integer("protocol", 0, 255),
             since=since,
             until=until,
+            aggregate=aggregate,
+            sort=(choice("sort", ("count", "last_seen")) or "count") if aggregate else "count",
         )
+
+    def get_patterns() -> dict[str, Any]:
+        return get_drops(aggregate=True)
 
     app.get("/health")(health)
     app.get("/ready")(ready)
     app.post("/v1/firewall/drops")(receive_drops)
     app.get("/v1/firewall/drops")(get_drops)
+    app.get("/v1/firewall/drop-patterns")(get_patterns)
