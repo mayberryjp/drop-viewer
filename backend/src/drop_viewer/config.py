@@ -20,10 +20,8 @@ class Settings(BaseSettings):
     @classmethod
     def validate_token(cls, value: SecretStr) -> SecretStr:
         token = value.get_secret_value()
-        if len(token) < 32 or token.strip() != token or not token.isascii():
-            raise ValueError(
-                "INGEST_TOKEN must be at least 32 ASCII characters without outer spaces"
-            )
+        if not token or token.strip() != token or not token.isascii():
+            raise ValueError("INGEST_TOKEN must be nonempty ASCII without outer spaces")
         return value
 
     @field_validator("database_url")

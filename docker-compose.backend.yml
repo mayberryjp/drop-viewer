@@ -5,7 +5,7 @@ services:
     image: drop-viewer-backend:dev
     environment:
       TZ: ${TZ:-Asia/Tokyo}
-      INGEST_TOKEN: ${INGEST_TOKEN:?Set INGEST_TOKEN to a random token of at least 32 characters}
+      INGEST_TOKEN: ${INGEST_TOKEN:?Set INGEST_TOKEN to a nonempty token}
       DATABASE_URL: sqlite:////data/drops.db
       API_LISTEN_ADDRESS: 0.0.0.0
     ports:

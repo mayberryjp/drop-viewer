@@ -61,7 +61,7 @@ namespace if needed. No separate backend CI workflow is included, per the standa
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `INGEST_TOKEN` | Required | At least 32 ASCII characters; authenticates ingestion only. Use a securely generated token. |
+| `INGEST_TOKEN` | Required | Nonempty ASCII token without outer spaces; no minimum length. Authenticates ingestion only. A long, securely generated token is recommended. |
 | `TZ` | `Asia/Tokyo` in Compose | Container-local timezone used for API arrival timestamps; set any installed IANA timezone. |
 | `API_PORT` | `8000` | Published backend port. |
 | `WEB_PORT` | `3030` | Published frontend port. |
