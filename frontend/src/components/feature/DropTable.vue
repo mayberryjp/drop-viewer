@@ -19,15 +19,15 @@ const emit = defineEmits<{
 }>();
 const columns: { key: PatternSort; title: string }[] = [
   { key: "count", title: "Occurrences" },
-  { key: "last_seen", title: "Last seen (local)" },
-  { key: "first_seen", title: "First seen (local)" },
-  { key: "hostname", title: "Host / interface (sample)" },
-  { key: "action", title: "Action (sample)" },
+  { key: "last_seen", title: "Last seen" },
+  { key: "first_seen", title: "First seen" },
+  { key: "hostname", title: "Host / interface" },
+  { key: "action", title: "Action" },
   { key: "client_ip", title: "Client IP" },
   { key: "server_ip", title: "Destination" },
   { key: "server_port", title: "Service port" },
-  { key: "protocol", title: "Protocol (sample)" },
-  { key: "rule_id", title: "Rule / reason (sample)" },
+  { key: "protocol", title: "Protocol" },
+  { key: "rule_id", title: "Rule / reason" },
 ];
 const allSelected = computed(() => props.items.length > 0
   && props.items.every(item => props.selectedIds.includes(item.sample.event_id)));

@@ -82,14 +82,14 @@ test("switch sorting and paginate ranked patterns on the server", async ({ page 
   await expect(page.getByRole("cell", { name: "page-two veth_app" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "51", exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Sort patterns" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Last seen (local)" }).click();
+  await page.getByRole("button", { name: "Last seen", exact: true }).click();
   await expect(page.getByRole("cell", { name: "recent-host veth_app" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "1", exact: true })).toBeVisible();
   await expect(page.getByRole("cell", { name: "2", exact: true })).toBeVisible();
-  const header = page.getByRole("columnheader").filter({ hasText: "Last seen (local)" });
+  const header = page.getByRole("columnheader").filter({ hasText: "Last seen" });
   await expect(header).toHaveAttribute("aria-sort", "descending");
   const ascending = page.waitForRequest(request => request.url().includes("sort_direction=asc"));
-  await page.getByRole("button", { name: "Last seen (local)" }).click();
+  await page.getByRole("button", { name: "Last seen", exact: true }).click();
   await ascending;
   await expect(header).toHaveAttribute("aria-sort", "ascending");
   await expect(page.locator("tbody")).not.toContainText(".123456789Z");
