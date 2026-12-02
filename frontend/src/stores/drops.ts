@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { deletePatterns, listDrops } from "@/services/drops";
+import { setPatternsHidden, listDrops } from "@/services/drops";
 import { errorMessage } from "@/services/api";
 import { formatDateTime } from "@/services/time";
 import type { DropPattern, PatternSort, SortDirection } from "@/types/domain";
@@ -14,15 +14,16 @@ export const useDropsStore = defineStore("drops", () => {
   const search = ref("");
   const loading = ref(false);
   const error = ref<string | null>(null);
-  const deleting = ref(false);
-  const deleteError = ref<string | null>(null);
+  const updatingVisibility = ref(false);
+  const visibilityError = ref<string | null>(null);
+  const showHidden = ref(false);
   const page = ref(1);
   const pageSize = 50;
   const updatedAt = ref<string | null>(null);
   let active: AbortController | null = null;
 
   async function load(): Promise<void> {
-    if (deleting.value) return;
+    if (updatingVisibility.value) return;
     active?.abort();
     const controller = new AbortController();
     active = controller;
@@ -31,7 +32,7 @@ export const useDropsStore = defineStore("drops", () => {
     try {
       const result = await listDrops(
         search.value, pageSize, (page.value - 1) * pageSize, controller.signal,
-        sort.value, sortDirection.value,
+        sort.value, sortDirection.value, showHidden.value,
       );
       if (controller.signal.aborted) return;
       items.value = result.items;
@@ -62,18 +63,23 @@ export const useDropsStore = defineStore("drops", () => {
     await applySearch(search.value);
   }
 
-  async function removePatterns(sampleEventIds: string[]): Promise<boolean> {
-    if (deleting.value) return false;
+  async function applyShowHidden(value: boolean): Promise<void> {
+    showHidden.value = value;
+    await applySearch(search.value);
+  }
+
+  async function changeVisibility(sampleEventIds: string[], hidden: boolean): Promise<boolean> {
+    if (updatingVisibility.value) return false;
     cancel();
-    deleting.value = true;
-    deleteError.value = null;
+    updatingVisibility.value = true;
+    visibilityError.value = null;
     try {
-      await deletePatterns(sampleEventIds);
+      await setPatternsHidden(sampleEventIds, hidden);
     } catch (cause) {
-      deleteError.value = errorMessage(cause);
+      visibilityError.value = errorMessage(cause);
       return false;
     } finally {
-      deleting.value = false;
+      updatingVisibility.value = false;
     }
     items.value = [];
     page.value = 1;
@@ -89,7 +95,7 @@ export const useDropsStore = defineStore("drops", () => {
 
   return {
     items, total, occurrences, sort, sortDirection, search, loading, error,
-    deleting, deleteError, page, pageSize, updatedAt,
-    load, applySearch, applySort, removePatterns, cancel,
+    updatingVisibility, visibilityError, showHidden, page, pageSize, updatedAt,
+    load, applySearch, applySort, applyShowHidden, changeVisibility, cancel,
   };
 });

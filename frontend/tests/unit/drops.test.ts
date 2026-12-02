@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { useDropsStore } from "@/stores/drops";
-import { deletePatterns, listDrops } from "@/services/drops";
+import { setPatternsHidden, listDrops } from "@/services/drops";
 import { formatTime } from "@/services/time";
 import DropTable from "@/components/feature/DropTable.vue";
 import type { DropEvent, DropPattern, PatternResponse } from "@/types/domain";
 
-vi.mock("@/services/drops", () => ({ listDrops: vi.fn(), deletePatterns: vi.fn() }));
+vi.mock("@/services/drops", () => ({ listDrops: vi.fn(), setPatternsHidden: vi.fn() }));
 const list = vi.mocked(listDrops);
-const remove = vi.mocked(deletePatterns);
+const setHidden = vi.mocked(setPatternsHidden);
 const event: DropEvent = {
   event_id: "ea39c6c0-7de7-47cb-b8d7-258978501edf",
   timestamp: "2026-12-02T09:00:00.123456789Z",
@@ -30,6 +30,7 @@ const event: DropEvent = {
   reason: "default-deny",
 };
 const pattern: DropPattern = {
+  hidden: false,
   client_ip: "2001:db8::1", server_ip: null, server_port: 0,
   count: 1500, first_seen: "2026-12-01T18:00:00.123456789+09:00",
   last_seen: event.timestamp_local, sample: event,
@@ -43,7 +44,7 @@ const result: PatternResponse = {
 beforeEach(() => {
   setActivePinia(createPinia());
   list.mockReset();
-  remove.mockReset();
+  setHidden.mockReset();
 });
 
 describe("drop store", () => {
@@ -52,7 +53,7 @@ describe("drop store", () => {
     const store = useDropsStore();
     store.page = 3;
     await store.load();
-    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count", "desc");
+    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count", "desc", false);
     await store.applySearch("host");
     expect(store.page).toBe(1);
     expect(store.items).toEqual([pattern]);
@@ -93,36 +94,51 @@ describe("drop store", () => {
     await store.applySort("last_seen");
     expect(store.page).toBe(1);
     expect(store.sort).toBe("last_seen");
-    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "desc");
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "desc", false);
     await store.applySort("last_seen");
-    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "asc");
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "asc", false);
   });
 
-  it("deletes selected patterns and reloads page one with updated totals", async () => {
+  it("hides selected patterns and reloads page one with updated totals", async () => {
     list.mockResolvedValueOnce(result).mockResolvedValueOnce({
       ...result, items: [], total: 0, summary: { ...result.summary, total: 0 },
     });
-    remove.mockResolvedValue(1500);
+    setHidden.mockResolvedValue(1);
     const store = useDropsStore();
     store.page = 3;
     await store.load();
-    expect(await store.removePatterns([event.event_id])).toBe(true);
-    expect(remove).toHaveBeenCalledWith([event.event_id]);
+    expect(await store.changeVisibility([event.event_id], true)).toBe(true);
+    expect(setHidden).toHaveBeenCalledWith([event.event_id], true);
     expect(store.page).toBe(1);
     expect(store.total).toBe(0);
     expect(store.occurrences).toBe(0);
-    expect(store.deleting).toBe(false);
+    expect(store.updatingVisibility).toBe(false);
   });
 
-  it("keeps records and selection retryable when deletion fails", async () => {
+  it("keeps records and selection retryable when hiding fails", async () => {
     list.mockResolvedValue(result);
-    remove.mockRejectedValue(new Error("Delete failed"));
+    setHidden.mockRejectedValue(new Error("Hide failed"));
     const store = useDropsStore();
     await store.load();
-    expect(await store.removePatterns([event.event_id])).toBe(false);
-    expect(store.deleteError).toBe("Delete failed");
+    expect(await store.changeVisibility([event.event_id], true)).toBe(false);
+    expect(store.visibilityError).toBe("Hide failed");
     expect(store.items).toEqual([pattern]);
-    expect(store.deleting).toBe(false);
+    expect(store.updatingVisibility).toBe(false);
+  });
+
+  it("shows hidden patterns from page one and restores them without changing the filter", async () => {
+    list.mockResolvedValue({ ...result, items: [{ ...pattern, hidden: true }] });
+    setHidden.mockResolvedValue(1);
+    const store = useDropsStore();
+    store.page = 3;
+    await store.applyShowHidden(true);
+    expect(store.page).toBe(1);
+    expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", true);
+    expect(await store.changeVisibility([event.event_id], false)).toBe(true);
+    expect(setHidden).toHaveBeenCalledWith([event.event_id], false);
+    expect(store.showHidden).toBe(true);
+    await store.applyShowHidden(false);
+    expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", false);
   });
 });
 
@@ -155,8 +171,13 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
   expect(wrapper.emitted("sort")?.[0]).toEqual(["count"]);
   await wrapper.get('input[aria-label="Select all patterns on this page"]').setValue(true);
   expect(wrapper.emitted("update:selectedIds")?.[0]).toEqual([[event.event_id]]);
-  await wrapper.get(`button[aria-label="Delete pattern ${event.event_id}"]`).trigger("click");
-  expect(wrapper.emitted("delete")?.[0]).toEqual([pattern]);
+  await wrapper.get(`button[aria-label="Hide pattern ${event.event_id}"]`).trigger("click");
+  expect(wrapper.emitted("hide")?.[0]).toEqual([pattern]);
+  const hidden = { ...pattern, hidden: true };
+  await wrapper.setProps({ items: [hidden] });
+  expect(wrapper.text()).toContain("Hidden");
+  await wrapper.get(`button[aria-label="Restore pattern ${event.event_id}"]`).trigger("click");
+  expect(wrapper.emitted("restore")?.[0]).toEqual([hidden]);
 });
 
 it("shows only HH:MM:SS while preserving the timestamp's recorded timezone", () => {

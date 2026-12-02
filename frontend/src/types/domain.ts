@@ -47,6 +47,7 @@ export type PatternSort = "count" | "first_seen" | "last_seen" | "hostname" | "a
 export type SortDirection = "asc" | "desc";
 
 export interface DropPattern {
+  hidden: boolean;
   client_ip: string | null;
   server_ip: string | null;
   server_port: number | null;

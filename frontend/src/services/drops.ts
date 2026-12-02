@@ -8,6 +8,7 @@ export async function listDrops(
   signal: AbortSignal,
   sort: PatternSort,
   sortDirection: SortDirection = "desc",
+  includeHidden = false,
 ): Promise<PatternResponse> {
   const params = {
     limit,
@@ -15,14 +16,15 @@ export async function listDrops(
     search: search.trim() || undefined,
     sort,
     sort_direction: sortDirection,
+    include_hidden: includeHidden,
   };
   const response = await api.get<PatternResponse>("/firewall/drop-patterns", { params, signal });
   return response.data;
 }
 
-export async function deletePatterns(sampleEventIds: string[]): Promise<number> {
-  const response = await api.delete<{ status: "ok"; deleted: number }>("/firewall/drop-patterns", {
-    data: { sample_event_ids: sampleEventIds },
+export async function setPatternsHidden(sampleEventIds: string[], hidden: boolean): Promise<number> {
+  const response = await api.patch<{ status: "ok"; updated: number }>("/firewall/drop-patterns", {
+    sample_event_ids: sampleEventIds, hidden,
   });
-  return response.data.deleted;
+  return response.data.updated;
 }

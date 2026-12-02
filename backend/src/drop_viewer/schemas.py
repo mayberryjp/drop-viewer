@@ -115,8 +115,9 @@ PatternSort = Literal[
 ]
 
 
-class DeletePatterns(StrictModel):
+class PatternVisibility(StrictModel):
     sample_event_ids: list[str] = Field(min_length=1, max_length=1000)
+    hidden: bool
 
     @field_validator("sample_event_ids")
     @classmethod

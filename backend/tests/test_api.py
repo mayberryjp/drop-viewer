@@ -455,8 +455,8 @@ def test_pattern_columns_sort_both_directions_before_pagination(
     client.get("/v1/firewall/drop-patterns?sort_direction=invalid", status=400)
 
 
-def test_delete_pattern_removes_all_normalized_logs_not_only_filtered_sample(
-    client: TestApp, event: dict[str, Any],
+def test_hide_pattern_preserves_logs_and_suppresses_future_normalized_events(
+    client: TestApp, engine: Engine, event: dict[str, Any],
 ) -> None:
     reverse = {
         **event, "event_id": str(uuid4()), "hostname": "hidden-host",
@@ -469,18 +469,46 @@ def test_delete_pattern_removes_all_normalized_logs_not_only_filtered_sample(
     send(client, [event, reverse, unrelated])
     filtered = client.get("/v1/firewall/drop-patterns", params={"search": event["event_id"]}).json
     assert filtered["items"][0]["count"] == 1
-    selection = {"sample_event_ids": [filtered["items"][0]["sample"]["event_id"]]}
-    result = client.delete_json("/v1/firewall/drop-patterns", selection).json
-    assert result == {"status": "ok", "deleted": 2}
+    selection = {"sample_event_ids": [filtered["items"][0]["sample"]["event_id"]], "hidden": True}
+    result = client.patch_json("/v1/firewall/drop-patterns", selection).json
+    assert result == {"status": "ok", "updated": 1}
     remaining = client.get("/v1/firewall/drops").json
     assert remaining["total"] == remaining["summary"]["total"] == 1
     assert remaining["items"][0]["event_id"] == unrelated["event_id"]
-    assert client.delete_json("/v1/firewall/drop-patterns", selection).json["deleted"] == 0
+    assert client.patch_json("/v1/firewall/drop-patterns", selection).json["updated"] == 0
     send(client, [{**event, "event_id": str(uuid4())}])
-    assert client.get("/v1/firewall/drop-patterns").json["total"] == 2
+    assert client.get("/v1/firewall/drop-patterns").json["total"] == 1
+    all_patterns = client.get("/v1/firewall/drop-patterns?include_hidden=true").json
+    assert all_patterns["total"] == 2
+    assert all_patterns["summary"]["total"] == 4
+    assert all_patterns["items"][0]["hidden"] is True
+    assert all_patterns["items"][0]["count"] == 3
+    assert all_patterns["items"][1]["hidden"] is False
+    assert client.get("/v1/firewall/drops?include_hidden=true").json["total"] == 4
+    reopened = create_database(str(engine.url))
+    try:
+        migrate(reopened)
+        assert repository.list_drops(reopened)["total"] == 1
+    finally:
+        reopened.dispose()
+    # The old destructive endpoint must not remain usable.
+    client.delete_json("/v1/firewall/drop-patterns", selection, status=405)
+    restored = client.patch_json(
+        "/v1/firewall/drop-patterns", {**selection, "hidden": False},
+    ).json
+    assert restored["updated"] == 1
+    visible = client.get("/v1/firewall/drop-patterns").json
+    assert visible["total"] == 2
+    assert visible["summary"]["total"] == 4
+    assert all(not item["hidden"] for item in visible["items"])
+    assert client.patch_json(
+        "/v1/firewall/drop-patterns", {**selection, "hidden": False},
+    ).json["updated"] == 0
+    send(client, [event])
+    assert client.get("/v1/firewall/drops").json["total"] == 4
 
 
-def test_bulk_delete_handles_nulls_port_zero_duplicates_and_missing_samples(
+def test_bulk_hide_and_restore_handles_nulls_port_zero_duplicates_and_missing_samples(
     client: TestApp, event: dict[str, Any],
 ) -> None:
     unknown = {
@@ -489,47 +517,59 @@ def test_bulk_delete_handles_nulls_port_zero_duplicates_and_missing_samples(
     }
     zero = {**event, "event_id": str(uuid4()), "destination": {"ip": None, "port": 0}}
     send(client, [event, unknown, zero])
-    result = client.delete_json("/v1/firewall/drop-patterns", {
+    selection = {
         "sample_event_ids": [unknown["event_id"], zero["event_id"], zero["event_id"], str(uuid4())],
-    }).json
-    assert result["deleted"] == 2
+        "hidden": True,
+    }
+    result = client.patch_json("/v1/firewall/drop-patterns", selection).json
+    assert result["updated"] == 2
     assert client.get("/v1/firewall/drops").json["items"][0]["event_id"] == event["event_id"]
+    assert client.patch_json("/v1/firewall/drop-patterns", selection).json["updated"] == 0
+    hidden = client.get("/v1/firewall/drop-patterns?include_hidden=true&limit=1").json
+    assert hidden["items"][0]["hidden"] is True
+    assert hidden["total"] == hidden["summary"]["total"] == 3
+    assert client.patch_json(
+        "/v1/firewall/drop-patterns", {**selection, "hidden": False},
+    ).json["updated"] == 2
+    assert client.get("/v1/firewall/drops").json["total"] == 3
 
 
 @pytest.mark.parametrize("selection", [
     {}, {"sample_event_ids": []}, {"sample_event_ids": ["invalid"]},
     {"sample_event_ids": [1]}, {"sample_event_ids": [str(uuid4())] * 1001},
     {"sample_event_ids": [str(uuid4())], "all": True},
+    {"sample_event_ids": [str(uuid4())], "hidden": "true"},
+    {"sample_event_ids": [str(uuid4())], "hidden": 1},
 ])
-def test_delete_rejects_invalid_selection_without_removing_logs(
+def test_hide_rejects_invalid_selection_without_changing_visibility(
     client: TestApp, event: dict[str, Any], selection: Any,
 ) -> None:
     send(client, [event])
-    assert client.delete_json(
-        "/v1/firewall/drop-patterns", selection, status=400,
+    assert client.patch_json(
+        "/v1/firewall/drop-patterns", {"hidden": True, **selection}, status=400,
     ).json["code"] == "validation_error"
     assert client.get("/v1/firewall/drops").json["total"] == 1
 
 
-def test_delete_database_failure_is_explicit_and_preserves_logs(
+def test_hide_database_failure_is_explicit_and_preserves_logs(
     client: TestApp, engine: Engine, event: dict[str, Any],
 ) -> None:
     send(client, [event])
 
-    def fail_delete(
+    def fail_hide(
         conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool,
     ) -> None:
-        if statement.startswith("DELETE"):
+        if statement.startswith("INSERT INTO drop_viewer_hidden_patterns"):
             from sqlalchemy.exc import OperationalError
 
             raise OperationalError(statement, parameters, Exception("simulated failure"))
 
-    sqlalchemy_event.listen(engine, "before_cursor_execute", fail_delete)
+    sqlalchemy_event.listen(engine, "before_cursor_execute", fail_hide)
     try:
-        result = client.delete_json("/v1/firewall/drop-patterns", {
-            "sample_event_ids": [event["event_id"]],
+        result = client.patch_json("/v1/firewall/drop-patterns", {
+            "sample_event_ids": [event["event_id"]], "hidden": True,
         }, status=503)
         assert result.json["code"] == "database_unavailable"
     finally:
-        sqlalchemy_event.remove(engine, "before_cursor_execute", fail_delete)
+        sqlalchemy_event.remove(engine, "before_cursor_execute", fail_hide)
     assert client.get("/v1/firewall/drops").json["total"] == 1

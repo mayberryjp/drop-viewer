@@ -14,6 +14,7 @@ const event = {
 };
 const data = {
   status: "ok", items: [{
+    hidden: false,
     client_ip: event.source.ip, server_ip: event.destination.ip, server_port: 443,
     count: 1234, first_seen: "2026-12-02T08:00:00.123456789+09:00",
     last_seen: event.timestamp_local, sample: event,
@@ -95,69 +96,84 @@ test("switch sorting and paginate ranked patterns on the server", async ({ page 
   await expect(page.locator("tbody")).not.toContainText(".123456789Z");
 });
 
-test("confirm single-pattern deletion and reload counts", async ({ page }) => {
-  let deleted = false;
-  let deleteCalls = 0;
+test("hide a pattern, show hidden patterns, restore it, and toggle back", async ({ page }) => {
+  let hidden = false;
+  let visibilityCalls = 0;
   await page.route("**/v1/firewall/drop-patterns**", route => {
-    if (route.request().method() === "DELETE") {
-      expect(route.request().postDataJSON()).toEqual({ sample_event_ids: [event.event_id] });
-      deleteCalls++;
-      deleted = true;
-      return route.fulfill({ json: { status: "ok", deleted: 1234 } });
+    expect(route.request().method()).not.toBe("DELETE");
+    if (route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({ sample_event_ids: [event.event_id], hidden: !hidden });
+      visibilityCalls++;
+      hidden = body.hidden;
+      return route.fulfill({ json: { status: "ok", updated: 1 } });
     }
-    return route.fulfill({ json: deleted
+    const showHidden = new URL(route.request().url()).searchParams.get("include_hidden") === "true";
+    return route.fulfill({ json: hidden && !showHidden
       ? { ...data, items: [], total: 0, summary: { ...data.summary, total: 0 } }
-      : data });
+      : { ...data, items: [{ ...data.items[0], hidden }] } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: `Delete pattern ${event.event_id}` }).click();
-  const dialog = page.getByRole("dialog", { name: "Confirm pattern deletion" });
-  await expect(dialog).toContainText("all their underlying logs");
+  await page.getByRole("button", { name: `Hide pattern ${event.event_id}` }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm hiding patterns" });
+  await expect(dialog).toContainText("All underlying logs are kept");
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  expect(deleteCalls).toBe(0);
+  expect(visibilityCalls).toBe(0);
   await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: `Delete pattern ${event.event_id}` }).click();
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await page.getByRole("button", { name: `Hide pattern ${event.event_id}` }).click();
+  await dialog.getByRole("button", { name: "Hide patterns", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole("heading", { name: "No matching drop patterns" })).toBeVisible();
   await expect(page.locator("footer")).toContainText("0 patterns / 0 occurrences");
-  expect(deleteCalls).toBe(1);
+  expect(visibilityCalls).toBe(1);
+  await page.getByRole("checkbox", { name: "Show hidden", exact: true }).check();
+  await expect(page.locator("tbody")).toContainText("Hidden");
+  await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
+  await page.getByRole("checkbox", { name: "Show hidden", exact: true }).uncheck();
+  await expect(page.locator("tbody tr")).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Show hidden", exact: true }).check();
+  await page.getByRole("button", { name: `Restore pattern ${event.event_id}` }).click();
+  await expect(page.getByRole("button", { name: `Hide pattern ${event.event_id}` })).toBeVisible();
+  await expect(page.locator("tbody")).not.toContainText("Hidden");
+  await page.getByRole("checkbox", { name: "Show hidden", exact: true }).uncheck();
+  await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
+  expect(visibilityCalls).toBe(2);
 });
 
-test("bulk-select patterns and retry failed deletion without losing the selection", async ({ page }) => {
+test("bulk-select patterns and retry failed hiding without losing the selection", async ({ page }) => {
   const secondId = "b9c9fb71-29a1-4ad3-922d-2f925d7f228a";
   let failed = true;
-  let deleted = false;
+  let hidden = false;
   await page.route("**/v1/firewall/drop-patterns**", route => {
-    if (route.request().method() === "DELETE") {
+    if (route.request().method() === "PATCH") {
       expect(route.request().postDataJSON()).toEqual({
-        sample_event_ids: [event.event_id, secondId],
+        sample_event_ids: [event.event_id, secondId], hidden: true,
       });
       if (failed) return route.fulfill({ status: 503, json: { error: "Database unavailable" } });
-      deleted = true;
-      return route.fulfill({ json: { status: "ok", deleted: 2468 } });
+      hidden = true;
+      return route.fulfill({ json: { status: "ok", updated: 2 } });
     }
     return route.fulfill({ json: {
-      ...data, total: deleted ? 0 : 2,
-      items: deleted ? [] : [
+      ...data, total: hidden ? 0 : 2,
+      items: hidden ? [] : [
         data.items[0],
         { ...data.items[0], client_ip: "10.0.0.3", sample: { ...event, event_id: secondId } },
       ],
-      summary: { ...data.summary, total: deleted ? 0 : 2468 },
+      summary: { ...data.summary, total: hidden ? 0 : 2468 },
     } });
   });
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Delete selected (0)" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Hide selected (0)" })).toBeDisabled();
   await page.getByRole("checkbox", { name: "Select all patterns on this page" }).check();
-  await page.getByRole("button", { name: "Delete selected (2)" }).click();
-  const dialog = page.getByRole("dialog", { name: "Confirm pattern deletion" });
-  await expect(dialog).toContainText("delete 2 pattern(s)");
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await page.getByRole("button", { name: "Hide selected (2)" }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm hiding patterns" });
+  await expect(dialog).toContainText("Hide 2 pattern(s)");
+  await dialog.getByRole("button", { name: "Hide patterns", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText("temporarily unavailable");
   await expect(page.getByRole("checkbox", { name: "Select all patterns on this page" })).toBeChecked();
   failed = false;
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await dialog.getByRole("button", { name: "Hide patterns", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.locator("tbody tr")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Delete selected (0)" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Hide selected (0)" })).toBeDisabled();
 });

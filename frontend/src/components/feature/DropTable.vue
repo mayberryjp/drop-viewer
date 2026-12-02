@@ -15,7 +15,8 @@ const emit = defineEmits<{
   select: [event: DropEvent];
   sort: [column: PatternSort];
   "update:selectedIds": [ids: string[]];
-  delete: [pattern: DropPattern];
+  hide: [pattern: DropPattern];
+  restore: [pattern: DropPattern];
 }>();
 const columns: { key: PatternSort; title: string }[] = [
   { key: "count", title: "Occurrences" },
@@ -106,7 +107,16 @@ function protocolName(protocol: number | null): string {
             @change="toggleRow(pattern.sample.event_id, ($event.target as HTMLInputElement).checked)"
           />
         </td>
-        <td>{{ rankOffset + index + 1 }}</td>
+        <td>
+          {{ rankOffset + index + 1 }}
+          <v-chip
+            v-if="pattern.hidden"
+            size="small"
+            variant="tonal"
+          >
+            Hidden
+          </v-chip>
+        </td>
         <td class="font-weight-bold">
           {{ pattern.count.toLocaleString() }}
         </td>
@@ -168,13 +178,12 @@ function protocolName(protocol: number | null): string {
             @click="emit('select', pattern.sample)"
           />
           <v-btn
-            icon="mdi-delete-outline"
+            :icon="pattern.hidden ? 'mdi-eye-outline' : 'mdi-eye-off-outline'"
             variant="text"
             size="small"
-            color="error"
             :disabled="disabled"
-            :aria-label="`Delete pattern ${pattern.sample.event_id}`"
-            @click="emit('delete', pattern)"
+            :aria-label="`${pattern.hidden ? 'Restore' : 'Hide'} pattern ${pattern.sample.event_id}`"
+            @click="pattern.hidden ? emit('restore', pattern) : emit('hide', pattern)"
           />
         </td>
       </tr>

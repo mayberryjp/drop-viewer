@@ -4,7 +4,7 @@ from sqlalchemy import Engine, and_, case, delete, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.sql.elements import ColumnElement
 
-from drop_viewer.db import arrival_time, drops
+from drop_viewer.db import arrival_time, drops, hidden_patterns
 from drop_viewer.schemas import DropBatch, local_timestamp, timestamp_key
 
 
@@ -19,7 +19,16 @@ def pattern_dimensions() -> list[ColumnElement[Any]]:
     ]
 
 
-def delete_patterns(engine: Engine, sample_event_ids: list[str]) -> int:
+def pattern_is_hidden(dimensions: list[ColumnElement[Any]]) -> ColumnElement[bool]:
+    return select(1).select_from(hidden_patterns).where(
+        and_(*[
+            dimension.is_not_distinct_from(hidden_patterns.c[dimension.name])
+            for dimension in dimensions
+        ])
+    ).exists()
+
+
+def set_patterns_hidden(engine: Engine, sample_event_ids: list[str], hidden: bool) -> int:
     dimensions = pattern_dimensions()
     selected = (
         select(*dimensions)
@@ -27,14 +36,22 @@ def delete_patterns(engine: Engine, sample_event_ids: list[str]) -> int:
         .distinct()
         .subquery()
     )
-    matching = select(1).select_from(selected).where(
-        and_(*[
-            dimension.is_not_distinct_from(selected.c[dimension.name])
-            for dimension in dimensions
-        ])
-    ).correlate(drops)
     with engine.begin() as connection:
-        result = connection.execute(delete(drops).where(matching.exists()))
+        if hidden:
+            result = connection.execute(
+                insert(hidden_patterns).from_select(
+                    ["client_ip", "server_ip", "server_port"],
+                    select(selected).where(~pattern_is_hidden(list(selected.c))),
+                )
+            )
+        else:
+            matching = select(1).select_from(selected).where(
+                and_(*[
+                    selected.c[name].is_not_distinct_from(hidden_patterns.c[name])
+                    for name in ("client_ip", "server_ip", "server_port")
+                ])
+            ).correlate(hidden_patterns)
+            result = connection.execute(delete(hidden_patterns).where(matching.exists()))
         return result.rowcount
 
 
@@ -79,8 +96,12 @@ def list_drops(
     aggregate: bool = False,
     sort: str = "count",
     sort_direction: str = "desc",
+    include_hidden: bool = False,
 ) -> dict[str, Any]:
     clauses: list[ColumnElement[bool]] = []
+    hidden = pattern_is_hidden(pattern_dimensions())
+    if not include_hidden:
+        clauses.append(~hidden)
     for column, value in (
         (drops.c.action, action),
         (drops.c.direction, direction),
@@ -151,6 +172,7 @@ def list_drops(
                 patterns.c.client_ip, patterns.c.server_ip, patterns.c.server_port,
                 patterns.c.count, patterns.c.first_seen, patterns.c.last_seen,
                 drops.c.payload, drops.c.received_at,
+                hidden.label("hidden"),
             )
             .join(drops, drops.c.id == patterns.c.sample_id)
             .order_by(
@@ -182,6 +204,7 @@ def list_drops(
                     "client_ip": row["client_ip"],
                     "server_ip": row["server_ip"],
                     "server_port": row["server_port"],
+                    "hidden": row["hidden"],
                     "count": row["count"],
                     "first_seen": local_timestamp(row["first_seen"]),
                     "last_seen": local_timestamp(row["last_seen"]),

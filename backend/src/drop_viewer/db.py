@@ -42,6 +42,15 @@ Index("ix_drop_viewer_timestamp", drops.c.timestamp_key)
 Index("ix_drop_viewer_host_id", drops.c.hostname, drops.c.id)
 Index("ix_drop_viewer_action_id", drops.c.action, drops.c.id)
 
+hidden_patterns = Table(
+    "drop_viewer_hidden_patterns",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("client_ip", String),
+    Column("server_ip", String),
+    Column("server_port", Integer),
+)
+
 
 def create_database(url: str) -> Engine:
     engine = create_engine(

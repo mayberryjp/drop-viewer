@@ -17,12 +17,15 @@ One sample event remains available for full details in an opaque dialog.
 Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
 Loading, empty, API-error, retry and stale-data states are visible.
 Ten-second auto-refresh pauses beyond page one, in hidden tabs, and while
-inspecting a sample event, selecting rows, or confirming deletion.
-Use a row's delete button or select rows and choose **Delete selected**.
-Select-all applies to the current page. After confirmation, all underlying logs
-for those patterns are permanently deleted, including logs hidden by search.
-Deletion resets to page one and refreshes counts. Newly received events can
-make a deleted pattern appear again.
+inspecting a sample event, selecting rows, or confirming hiding.
+Use a row's hide button or select rows and choose **Hide selected**.
+Select-all applies to the current page. Hiding keeps every underlying log and
+suppresses the entire connection pattern, including future matching events.
+Enable **Show hidden** to include hidden patterns, marked **Hidden**, then use
+their restore buttons or **Restore selected** to bring them back to the default view.
+Visibility changes and the toggle reset to page one and refresh counts.
+Hidden settings persist in SQLite across restarts and are shared by all viewers;
+they are not per-browser or per-user. No delete action is exposed.
 
 ## Run with Docker (PowerShell)
 
@@ -87,7 +90,7 @@ Change the remaining values in the relevant Compose file; add API overrides only
 when needed. Recreate containers after changes.
 The frontend contains no tokens, credentials or hardcoded production hostnames.
 
-**Private network only:** Viewer read and deletion access are deliberately unauthenticated.
+**Private network only:** Viewer read and visibility-setting access are deliberately unauthenticated.
 Published ports bind to `127.0.0.1` by default. To receive logs from another host,
 change the API binding to a specific private interface, restrict it with firewall
 rules, and use an HTTPS reverse proxy. Do not expose either port publicly without
@@ -185,6 +188,7 @@ datetime precision loss.
       "client_ip": "10.0.0.2",
       "server_ip": "203.0.113.10",
       "server_port": 443,
+      "hidden": false,
       "count": 1234,
       "first_seen": "2026-12-02T18:00:00.123456789+09:00",
       "last_seen": "2026-12-02T19:00:00.000000000+09:00",
@@ -237,23 +241,29 @@ event in that pattern.
 Aggregation is computed from stored events on demand; no retention window or
 client-side page sampling is applied. Large databases may need query tuning.
 
-### Deleting patterns
+### Hiding and restoring patterns
 
-`DELETE /v1/firewall/drop-patterns` accepts JSON:
+`PATCH /v1/firewall/drop-patterns` accepts JSON:
 
 ```json
-{ "sample_event_ids": ["ea39c6c0-7de7-47cb-b8d7-258978501edf"] }
+{ "sample_event_ids": ["ea39c6c0-7de7-47cb-b8d7-258978501edf"], "hidden": true }
 ```
 
 Provide 1-1000 sample UUIDs from pattern rows. The API resolves their normalized
-connection tuples using the same logic as aggregation, then atomically deletes
-**all stored events** in those patterns, independent of filters. Null endpoints,
+connection tuples using the same logic as aggregation, then atomically saves
+their hidden state, independent of filters. Null endpoints,
 port zero and reversed flows use the same grouping rules. Missing sample IDs
 are ignored (safe to retry); an invalid selection returns **400**.
-The response is `{ "status": "ok", "deleted": 1234 }`, where `deleted` counts
-underlying events, not patterns. Database errors return **503** without committing.
-Events arriving after deletion remain visible. Deletion is permanent; it does not
-suppress future ingestion, and previously deleted event IDs can be ingested again.
+Set `hidden` to `false` to restore the selected patterns. The response is
+`{ "status": "ok", "updated": 2 }`, counting patterns whose visibility changed.
+Repeating a request is safe. Database errors return **503** without committing.
+No events are removed or modified; duplicate event IDs retain their original
+deduplication behavior. Future matching events remain hidden until restoration.
+The former `DELETE` endpoint is no longer available (**405**).
+Both read endpoints exclude hidden patterns and their occurrences by default.
+Use `include_hidden=true` to include them in results, totals, and summaries.
+Aggregated rows include a `hidden` boolean for their saved visibility state.
+Visibility metadata persists in the same database as events; migrations run at startup.
 
 ### Raw events (compatibility / diagnostics)
 
@@ -283,6 +293,7 @@ insertion ID, newest arrival first. Supported query parameters:
 | `since`, `until` | Inclusive **packet-time** bounds, UTC RFC3339, nanosecond precision. |
 | `limit` | Opt-in page size, 1-1000. |
 | `offset` | Opt-in nonnegative offset. |
+| `include_hidden` | `true` includes hidden patterns/events; `false` (default) excludes them. |
 
 Per the backend standards, omitting pagination returns all matching records.
 The raw endpoint remains available for diagnostics; the SPA uses patterns instead.
@@ -338,7 +349,7 @@ Set-Location frontend; npm run lint; npm run typecheck; npm run test:unit; npm r
 ```
 
 Browser tests start their own Vite server and mock API responses for deterministic
-aggregate-table/sort/pagination/sample-details/search/deletion/error/retry checks.
+aggregate-table/sort/pagination/sample-details/search/hiding/restoring/error/retry checks.
 Set `E2E_BASE_URL` to test an existing
 frontend instead. Backend tests use isolated temporary SQLite files and actual
 Alembic migrations, including concurrent retries and transaction rollback.

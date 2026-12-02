@@ -9,34 +9,42 @@ import type { DropEvent, DropPattern } from "@/types/domain";
 const store = useDropsStore();
 const {
   items, total, occurrences, sort, sortDirection, loading, error,
-  deleting, deleteError, page, updatedAt,
+  updatingVisibility, visibilityError, showHidden, page, updatedAt,
 } = storeToRefs(store);
 const selected = ref<DropEvent | null>(null);
 const selectedIds = ref<string[]>([]);
-const pendingDelete = ref<DropPattern[]>([]);
-const deletedNotice = ref(false);
+const pendingHide = ref<DropPattern[]>([]);
+const visibilityNotice = ref(false);
+const notice = ref("");
 const search = ref<string | null>(store.search);
 const pages = computed(() => Math.max(1, Math.ceil(total.value / store.pageSize)));
 const first = computed(() => items.value.length ? (page.value - 1) * store.pageSize + 1 : 0);
+const selectedVisible = computed(() => items.value.filter(
+  pattern => selectedIds.value.includes(pattern.sample.event_id) && !pattern.hidden,
+));
+const selectedHidden = computed(() => items.value.filter(
+  pattern => selectedIds.value.includes(pattern.sample.event_id) && pattern.hidden,
+));
 let timer: ReturnType<typeof setInterval> | undefined;
 
 watch(items, () => { selectedIds.value = []; });
 
-function confirmDelete(patterns: DropPattern[]): void {
-  deleteError.value = null;
-  pendingDelete.value = patterns;
+function confirmHide(patterns: DropPattern[]): void {
+  visibilityError.value = null;
+  pendingHide.value = patterns;
 }
 
-function closeDelete(): void {
-  if (!deleting.value) pendingDelete.value = [];
+function closeHide(): void {
+  if (!updatingVisibility.value) pendingHide.value = [];
 }
 
-async function deleteConfirmed(): Promise<void> {
-  if (await store.removePatterns(pendingDelete.value.map(pattern => pattern.sample.event_id))) {
-    pendingDelete.value = [];
+async function changeVisibility(patterns: DropPattern[], hidden: boolean): Promise<void> {
+  if (await store.changeVisibility(patterns.map(pattern => pattern.sample.event_id), hidden)) {
+    pendingHide.value = [];
     selectedIds.value = [];
     selected.value = null;
-    deletedNotice.value = true;
+    notice.value = hidden ? "Patterns hidden. No logs were deleted." : "Patterns restored to view.";
+    visibilityNotice.value = true;
   }
 }
 
@@ -48,8 +56,8 @@ function clearSearch(): void {
 onMounted(() => {
   void store.load();
   timer = setInterval(() => {
-    if (page.value === 1 && !loading.value && !deleting.value && !document.hidden
-      && !selected.value && !selectedIds.value.length && !pendingDelete.value.length) {
+    if (page.value === 1 && !loading.value && !updatingVisibility.value && !document.hidden
+      && !selected.value && !selectedIds.value.length && !pendingHide.value.length) {
       void store.load();
     }
   }, 10000);
@@ -67,7 +75,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         variant="text"
         prepend-icon="mdi-refresh"
         :loading="loading"
-        :disabled="deleting || pendingDelete.length > 0"
+        :disabled="updatingVisibility || pendingHide.length > 0"
         @click="store.load()"
       >
         Refresh
@@ -85,29 +93,53 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           placeholder="Host, IP, interface or rule"
           prepend-inner-icon="mdi-magnify"
           clearable
-          :disabled="deleting"
+          :disabled="updatingVisibility"
           @click:clear="clearSearch"
           @keydown.esc="clearSearch"
         />
         <v-btn
           type="submit"
           variant="tonal"
-          :disabled="deleting"
+          :disabled="updatingVisibility"
         >
           Search
         </v-btn>
         <v-btn
-          color="error"
           variant="tonal"
-          prepend-icon="mdi-delete-outline"
-          :disabled="!selectedIds.length || loading || deleting"
-          @click="confirmDelete(items.filter(pattern => selectedIds.includes(pattern.sample.event_id)))"
+          prepend-icon="mdi-eye-off-outline"
+          :disabled="!selectedVisible.length || loading || updatingVisibility || pendingHide.length > 0"
+          @click="confirmHide(selectedVisible)"
         >
-          Delete selected ({{ selectedIds.length }})
+          Hide selected ({{ selectedVisible.length }})
         </v-btn>
+        <v-btn
+          v-if="showHidden"
+          variant="tonal"
+          prepend-icon="mdi-eye-outline"
+          :disabled="!selectedHidden.length || loading || updatingVisibility || pendingHide.length > 0"
+          @click="changeVisibility(selectedHidden, false)"
+        >
+          Restore selected ({{ selectedHidden.length }})
+        </v-btn>
+        <v-checkbox
+          :model-value="showHidden"
+          label="Show hidden"
+          hide-details
+          :disabled="updatingVisibility || pendingHide.length > 0"
+          @update:model-value="store.applyShowHidden($event === true)"
+        />
         <span class="text-caption muted">Click column headers to sort / Refreshes every 10s</span>
       </form>
       <v-divider />
+      <v-alert
+        v-if="visibilityError && !pendingHide.length"
+        type="error"
+        variant="tonal"
+        class="ma-4"
+        role="alert"
+      >
+        {{ visibilityError }}
+      </v-alert>
       <v-progress-linear
         v-if="loading"
         indeterminate
@@ -156,10 +188,11 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         :rank-offset="(page - 1) * store.pageSize"
         :sort="sort"
         :sort-direction="sortDirection"
-        :disabled="loading || deleting || pendingDelete.length > 0"
+        :disabled="loading || updatingVisibility || pendingHide.length > 0"
         @select="selected = $event"
         @sort="store.applySort($event)"
-        @delete="confirmDelete([$event])"
+        @hide="confirmHide([$event])"
+        @restore="changeVisibility([$event], false)"
       />
       <div
         v-if="loading && !items.length"
@@ -184,7 +217,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           v-model="page"
           :length="pages"
           :total-visible="4"
-          :disabled="loading || deleting || pendingDelete.length > 0"
+          :disabled="loading || updatingVisibility || pendingHide.length > 0"
           density="compact"
           @update:model-value="store.load()"
         />
@@ -196,57 +229,56 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
       First/last seen and packet details use the API container's local timezone, not the browser's.
       Details show one sample event; its arrival time is local to the API container.
       Dates and times are shown together. Auto-refresh pauses while selecting patterns.
+      Hidden patterns and future matching events stay stored. Use Show hidden to view or restore them.
     </p>
     <EventDetails
       :event="selected"
       @close="selected = null"
     />
     <v-dialog
-      :model-value="pendingDelete.length > 0"
+      :model-value="pendingHide.length > 0"
       max-width="540"
-      aria-label="Confirm pattern deletion"
-      :persistent="deleting"
-      @update:model-value="value => { if (!value) closeDelete(); }"
+      aria-label="Confirm hiding patterns"
+      :persistent="updatingVisibility"
+      @update:model-value="value => { if (!value) closeHide(); }"
     >
       <v-card
-        title="Delete patterns?"
+        title="Hide patterns?"
         class="pa-4"
       >
         <v-card-text>
-          Permanently delete {{ pendingDelete.length }} pattern(s) and all their underlying logs,
-          including occurrences hidden by the current search. This cannot be undone.
-          New events received after deletion will appear again.
+          Hide {{ pendingHide.length }} pattern(s) from the default view, including future matching
+          events. All underlying logs are kept. Use Show hidden to view or restore these patterns.
           <v-alert
-            v-if="deleteError"
+            v-if="visibilityError"
             type="error"
             variant="tonal"
             class="mt-4"
             role="alert"
           >
-            {{ deleteError }}
+            {{ visibilityError }}
           </v-alert>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn
-            :disabled="deleting"
-            @click="closeDelete"
+            :disabled="updatingVisibility"
+            @click="closeHide"
           >
             Cancel
           </v-btn>
           <v-btn
-            color="error"
             variant="tonal"
-            :loading="deleting"
-            @click="deleteConfirmed"
+            :loading="updatingVisibility"
+            @click="changeVisibility(pendingHide, true)"
           >
-            Delete permanently
+            Hide patterns
           </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
-    <v-snackbar v-model="deletedNotice">
-      Patterns and their underlying logs deleted.
+    <v-snackbar v-model="visibilityNotice">
+      {{ notice }}
     </v-snackbar>
   </div>
 </template>

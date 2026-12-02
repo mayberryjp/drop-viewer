@@ -11,10 +11,10 @@ from drop_viewer.config import Settings
 from drop_viewer.db import drops
 from drop_viewer.schemas import (
     Action,
-    DeletePatterns,
     Direction,
     DropBatch,
     PatternSort,
+    PatternVisibility,
     Reason,
     timestamp_key,
 )
@@ -79,13 +79,18 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
             return json.loads(body)
         except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             raise fail(400, "invalid_json", "Request body must be valid JSON") from exc
-    def delete_patterns() -> dict[str, Any]:
+    def set_patterns_hidden() -> dict[str, Any]:
         try:
-            selection = DeletePatterns.model_validate(read_json())
+            selection = PatternVisibility.model_validate(read_json())
         except ValidationError as exc:
-            raise fail(400, "validation_error", "Select 1-1000 valid sample event IDs") from exc
-        deleted = repository.delete_patterns(engine, selection.sample_event_ids)
-        return {"status": "ok", "deleted": deleted}
+            raise fail(
+                400, "validation_error",
+                "Select 1-1000 valid sample event IDs and a hidden boolean",
+            ) from exc
+        updated = repository.set_patterns_hidden(
+            engine, selection.sample_event_ids, selection.hidden,
+        )
+        return {"status": "ok", "updated": updated}
 
     def get_drops(*, aggregate: bool = False) -> dict[str, Any]:
         def integer(name: str, minimum: int, maximum: int | None = None) -> int | None:
@@ -136,6 +141,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
             aggregate=aggregate,
             sort=(choice("sort", get_args(PatternSort)) or "count") if aggregate else "count",
             sort_direction=choice("sort_direction", ("asc", "desc")) or "desc",
+            include_hidden=choice("include_hidden", ("true", "false")) == "true",
         )
 
     def get_patterns() -> dict[str, Any]:
@@ -146,4 +152,4 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
     app.post("/v1/firewall/drops")(receive_drops)
     app.get("/v1/firewall/drops")(get_drops)
     app.get("/v1/firewall/drop-patterns")(get_patterns)
-    app.delete("/v1/firewall/drop-patterns")(delete_patterns)
+    app.patch("/v1/firewall/drop-patterns")(set_patterns_hidden)
