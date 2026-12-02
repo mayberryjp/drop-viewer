@@ -100,11 +100,7 @@ def list_drops(
         server_port = case(
             (reverse, source_port), else_=destination_port
         ).label("server_port")
-        dimensions = [
-            drops.c.hostname, drops.c.interface, drops.c.action, drops.c.reason,
-            drops.c.rule_id, drops.c.protocol, drops.c.payload["ip_version"].as_integer(),
-            client_ip, server_ip, server_port,
-        ]
+        dimensions = [client_ip, server_ip, server_port]
         patterns = (
             select(
                 *dimensions,

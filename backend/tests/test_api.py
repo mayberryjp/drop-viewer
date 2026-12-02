@@ -235,7 +235,8 @@ def test_patterns_normalize_connections_count_retries_and_sort_before_pagination
         source=event["destination"], destination=event["source"],
     )
     newest = {
-        **event, "event_id": str(uuid4()), "rule_id": "another-rule",
+        **event, "event_id": str(uuid4()),
+        "destination": {"ip": "203.0.113.11", "port": 443},
         "timestamp": "2026-12-02T09:00:00.123456790Z",
     }
     send(client, [newest, event, changed_port, reverse, event])
@@ -264,24 +265,54 @@ def test_patterns_normalize_connections_count_retries_and_sort_before_pagination
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("hostname", "another-host"), ("interface", "another-interface"),
-        ("action", "WOULD_DROP"), ("reason", "default-deny"),
-        ("rule_id", "another-rule"), ("protocol", 17),
         ("source", {"ip": "10.0.0.3", "port": 42000}),
         ("destination", {"ip": "203.0.113.10", "port": 80}),
         ("destination", {"ip": "203.0.113.11", "port": 443}),
     ],
 )
-def test_patterns_keep_distinct_drop_causes_and_connections_separate(
+def test_patterns_keep_distinct_connection_tuples_separate(
     client: TestApp, event: dict[str, Any], field: str, value: Any
 ) -> None:
     other = {**event, "event_id": str(uuid4()), field: value}
-    if field == "protocol":
-        del other["tcp_flags"]
     send(client, [event, other])
     result = client.get("/v1/firewall/drop-patterns").json
     assert result["total"] == 2
     assert [item["count"] for item in result["items"]] == [1, 1]
+
+
+def test_patterns_group_only_by_normalized_source_destination_and_destination_port(
+    client: TestApp, event: dict[str, Any]
+) -> None:
+    changes = [
+        {"hostname": "another-host"},
+        {"interface": "another-container-interface"},
+        {"action": "WOULD_DROP"},
+        {"reason": "default-deny"},
+        {"rule_id": "another-rule"},
+        {"protocol": 17},
+        {"ip_version": None},
+        {"policy_generation": 2},
+        {"packet_bytes": 100},
+        {"tcp_flags": ["ACK"]},
+    ]
+    events = [event]
+    for change in changes:
+        other = {**event, **change, "event_id": str(uuid4())}
+        if other["protocol"] != 6:
+            del other["tcp_flags"]
+        events.append(other)
+    send(client, events)
+    for sort in ("count", "last_seen"):
+        result = client.get(f"/v1/firewall/drop-patterns?sort={sort}&limit=1").json
+        assert result["total"] == len(result["items"]) == 1
+        pattern = result["items"][0]
+        assert pattern["count"] == result["summary"]["total"] == len(events)
+        assert (pattern["client_ip"], pattern["server_ip"], pattern["server_port"]) == (
+            event["source"]["ip"], event["destination"]["ip"], event["destination"]["port"],
+        )
+        assert pattern["sample"]["event_id"] == events[-1]["event_id"]
+    filtered = client.get("/v1/firewall/drop-patterns?hostname=another-host").json
+    assert filtered["total"] == filtered["items"][0]["count"] == 1
 
 
 @pytest.mark.parametrize(("source_port", "destination_port"), [
@@ -326,7 +357,10 @@ def test_patterns_summary_and_page_share_snapshot(
     send(client, [event])
     second = DropBatch.model_validate({
         "schema_version": 1,
-        "events": [{**event, "event_id": str(uuid4()), "rule_id": "another-rule"}],
+        "events": [{
+            **event, "event_id": str(uuid4()),
+            "destination": {"ip": "203.0.113.11", "port": 443},
+        }],
     })
     inserted = False
 

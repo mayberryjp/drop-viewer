@@ -24,10 +24,10 @@ function protocolName(protocol: number | null): string {
           Last / first seen (UTC)
         </th>
         <th scope="col">
-          Host / interface
+          Host / interface (sample)
         </th>
         <th scope="col">
-          Action
+          Action (sample)
         </th>
         <th scope="col">
           Client IP
@@ -36,10 +36,10 @@ function protocolName(protocol: number | null): string {
           Destination / service
         </th>
         <th scope="col">
-          Protocol
+          Protocol (sample)
         </th>
         <th scope="col">
-          Rule / reason
+          Rule / reason (sample)
         </th>
         <th scope="col">
           Sample

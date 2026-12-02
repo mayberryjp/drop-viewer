@@ -192,9 +192,12 @@ datetime precision loss.
 - Equal or missing ports retain the recorded source/destination orientation.
   Port zero is a known port. This is a heuristic, not authoritative service
   detection; unusual high-port services may be inferred incorrectly.
-- A pattern groups by client IP, server IP/port, protocol, IP version, hostname,
-  interface, action, rule ID and reason. Flow direction, TCP flags, packet size,
-  policy generation and client port do not split patterns.
+- A pattern groups **only** by the normalized source/client IP,
+  destination/server IP and destination/server port tuple. Hostname, container
+  interface, protocol, IP version, action, rule, reason, flow direction, TCP
+  flags, packet size, policy generation and client port do not split patterns.
+  Host/interface, action, protocol and rule/reason columns describe only the
+  sample event, not every event in the aggregate.
 - Occurrences count unique accepted event IDs; retrying the same ID cannot
   inflate counts. Existing stored events are included without a migration.
 - `first_seen` and `last_seen` are minimum/maximum **packet times**, normalized
