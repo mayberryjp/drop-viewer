@@ -12,6 +12,8 @@ body { margin: 0; min-width: 360px; }
 .v-table { background: transparent !important; }
 .v-table th { white-space: nowrap; text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.68rem !important; }
 .v-table td { white-space: nowrap; height: 56px !important; }
+.column-sort { color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.column-sort:disabled { cursor: default; opacity: 0.6; }
 .event-row:hover { background: rgba(var(--v-theme-primary), 0.04); }
 .endpoint { display: flex; flex-direction: column; gap: 4px; }
 .details-json { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; }

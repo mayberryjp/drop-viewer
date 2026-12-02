@@ -1,11 +1,41 @@
 from typing import Any
 
-from sqlalchemy import Engine, and_, case, func, or_, select
+from sqlalchemy import Engine, and_, case, delete, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.sql.elements import ColumnElement
 
 from drop_viewer.db import drops
 from drop_viewer.schemas import DropBatch, timestamp_key
+
+
+def pattern_dimensions() -> list[ColumnElement[Any]]:
+    source_port = drops.c.payload["source"]["port"].as_integer()
+    destination_port = drops.c.payload["destination"]["port"].as_integer()
+    reverse = source_port < destination_port
+    return [
+        case((reverse, drops.c.destination_ip), else_=drops.c.source_ip).label("client_ip"),
+        case((reverse, drops.c.source_ip), else_=drops.c.destination_ip).label("server_ip"),
+        case((reverse, source_port), else_=destination_port).label("server_port"),
+    ]
+
+
+def delete_patterns(engine: Engine, sample_event_ids: list[str]) -> int:
+    dimensions = pattern_dimensions()
+    selected = (
+        select(*dimensions)
+        .where(drops.c.event_id.in_(sample_event_ids))
+        .distinct()
+        .subquery()
+    )
+    matching = select(1).select_from(selected).where(
+        and_(*[
+            dimension.is_not_distinct_from(selected.c[dimension.name])
+            for dimension in dimensions
+        ])
+    ).correlate(drops)
+    with engine.begin() as connection:
+        result = connection.execute(delete(drops).where(matching.exists()))
+        return result.rowcount
 
 
 def save_batch(engine: Engine, batch: DropBatch, received_at: str) -> None:
@@ -48,6 +78,7 @@ def list_drops(
     until: str | None = None,
     aggregate: bool = False,
     sort: str = "count",
+    sort_direction: str = "desc",
 ) -> dict[str, Any]:
     clauses: list[ColumnElement[bool]] = []
     for column, value in (
@@ -88,19 +119,7 @@ def list_drops(
     if offset:
         query = query.offset(offset)
     if aggregate:
-        source_port = drops.c.payload["source"]["port"].as_integer()
-        destination_port = drops.c.payload["destination"]["port"].as_integer()
-        reverse = source_port < destination_port
-        client_ip = case(
-            (reverse, drops.c.destination_ip), else_=drops.c.source_ip
-        ).label("client_ip")
-        server_ip = case(
-            (reverse, drops.c.source_ip), else_=drops.c.destination_ip
-        ).label("server_ip")
-        server_port = case(
-            (reverse, source_port), else_=destination_port
-        ).label("server_port")
-        dimensions = [client_ip, server_ip, server_port]
+        dimensions = pattern_dimensions()
         patterns = (
             select(
                 *dimensions,
@@ -113,11 +132,20 @@ def list_drops(
             .group_by(*dimensions)
             .subquery()
         )
-        ordering = (
-            [patterns.c.count.desc(), patterns.c.last_seen.desc()]
-            if sort == "count"
-            else [patterns.c.last_seen.desc(), patterns.c.count.desc()]
-        )
+        sort_columns = {
+            "count": patterns.c.count,
+            "first_seen": patterns.c.first_seen,
+            "last_seen": patterns.c.last_seen,
+            "client_ip": patterns.c.client_ip,
+            "server_ip": patterns.c.server_ip,
+            "server_port": patterns.c.server_port,
+            "hostname": drops.c.hostname,
+            "action": drops.c.action,
+            "protocol": drops.c.protocol,
+            "rule_id": drops.c.rule_id,
+        }
+        sort_column = sort_columns[sort]
+        primary_order = sort_column.asc() if sort_direction == "asc" else sort_column.desc()
         pattern_query = (
             select(
                 patterns.c.client_ip, patterns.c.server_ip, patterns.c.server_port,
@@ -125,7 +153,10 @@ def list_drops(
                 drops.c.payload, drops.c.received_at,
             )
             .join(drops, drops.c.id == patterns.c.sample_id)
-            .order_by(*ordering, patterns.c.sample_id.desc())
+            .order_by(
+                primary_order, patterns.c.count.desc(), patterns.c.last_seen.desc(),
+                patterns.c.sample_id.desc(),
+            )
         )
         if limit is not None:
             pattern_query = pattern_query.limit(limit)

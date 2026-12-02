@@ -40,7 +40,9 @@ export interface DropResponse {
   summary: Summary;
 }
 
-export type PatternSort = "count" | "last_seen";
+export type PatternSort = "count" | "first_seen" | "last_seen" | "hostname" | "action"
+  | "client_ip" | "server_ip" | "server_port" | "protocol" | "rule_id";
+export type SortDirection = "asc" | "desc";
 
 export interface DropPattern {
   client_ip: string | null;

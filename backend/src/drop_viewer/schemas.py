@@ -100,3 +100,18 @@ class DropEvent(StrictModel):
 class DropBatch(StrictModel):
     schema_version: Annotated[Literal[1], BeforeValidator(strict_integer)]
     events: list[DropEvent] = Field(min_length=1, max_length=500)
+
+
+PatternSort = Literal[
+    "count", "first_seen", "last_seen", "hostname", "action", "client_ip",
+    "server_ip", "server_port", "protocol", "rule_id",
+]
+
+
+class DeletePatterns(StrictModel):
+    sample_event_ids: list[str] = Field(min_length=1, max_length=1000)
+
+    @field_validator("sample_event_ids")
+    @classmethod
+    def validate_ids(cls, values: list[str]) -> list[str]:
+        return [str(UUID(value)) for value in values]

@@ -1,23 +1,28 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { listDrops } from "@/services/drops";
+import { deletePatterns, listDrops } from "@/services/drops";
 import { errorMessage } from "@/services/api";
-import type { DropPattern, PatternSort } from "@/types/domain";
+import { formatTime } from "@/services/time";
+import type { DropPattern, PatternSort, SortDirection } from "@/types/domain";
 
 export const useDropsStore = defineStore("drops", () => {
   const items = ref<DropPattern[]>([]);
   const total = ref(0);
   const occurrences = ref(0);
   const sort = ref<PatternSort>("count");
+  const sortDirection = ref<SortDirection>("desc");
   const search = ref("");
   const loading = ref(false);
   const error = ref<string | null>(null);
+  const deleting = ref(false);
+  const deleteError = ref<string | null>(null);
   const page = ref(1);
   const pageSize = 50;
   const updatedAt = ref<string | null>(null);
   let active: AbortController | null = null;
 
   async function load(): Promise<void> {
+    if (deleting.value) return;
     active?.abort();
     const controller = new AbortController();
     active = controller;
@@ -25,13 +30,14 @@ export const useDropsStore = defineStore("drops", () => {
     error.value = null;
     try {
       const result = await listDrops(
-        search.value, pageSize, (page.value - 1) * pageSize, controller.signal, sort.value,
+        search.value, pageSize, (page.value - 1) * pageSize, controller.signal,
+        sort.value, sortDirection.value,
       );
       if (controller.signal.aborted) return;
       items.value = result.items;
       total.value = result.total;
       occurrences.value = result.summary.total;
-      updatedAt.value = new Date().toLocaleTimeString();
+      updatedAt.value = formatTime(new Date().toISOString());
     } catch (cause) {
       if (!controller.signal.aborted) error.value = errorMessage(cause);
     } finally {
@@ -49,8 +55,30 @@ export const useDropsStore = defineStore("drops", () => {
   }
 
   async function applySort(value: PatternSort): Promise<void> {
+    sortDirection.value = sort.value === value
+      ? (sortDirection.value === "desc" ? "asc" : "desc")
+      : (["count", "first_seen", "last_seen"].includes(value) ? "desc" : "asc");
     sort.value = value;
     await applySearch(search.value);
+  }
+
+  async function removePatterns(sampleEventIds: string[]): Promise<boolean> {
+    if (deleting.value) return false;
+    cancel();
+    deleting.value = true;
+    deleteError.value = null;
+    try {
+      await deletePatterns(sampleEventIds);
+    } catch (cause) {
+      deleteError.value = errorMessage(cause);
+      return false;
+    } finally {
+      deleting.value = false;
+    }
+    items.value = [];
+    page.value = 1;
+    await load();
+    return true;
   }
 
   function cancel(): void {
@@ -60,7 +88,8 @@ export const useDropsStore = defineStore("drops", () => {
   }
 
   return {
-    items, total, occurrences, sort, search, loading, error, page, pageSize, updatedAt,
-    load, applySearch, applySort, cancel,
+    items, total, occurrences, sort, sortDirection, search, loading, error,
+    deleting, deleteError, page, pageSize, updatedAt,
+    load, applySearch, applySort, removePatterns, cancel,
   };
 });

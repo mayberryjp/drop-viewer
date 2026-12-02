@@ -9,7 +9,15 @@ from sqlalchemy import Engine, select
 from drop_viewer import repository
 from drop_viewer.config import Settings
 from drop_viewer.db import drops
-from drop_viewer.schemas import Action, Direction, DropBatch, Reason, timestamp_key
+from drop_viewer.schemas import (
+    Action,
+    DeletePatterns,
+    Direction,
+    DropBatch,
+    PatternSort,
+    Reason,
+    timestamp_key,
+)
 
 
 def fail(status: int, code: str, message: str, detail: str = "") -> HTTPError:
@@ -34,23 +42,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
             error = fail(401, "unauthenticated", "A valid bearer token is required")
             error.set_header("WWW-Authenticate", "Bearer")
             raise error
-        if request.content_type.split(";", 1)[0].strip().lower() != "application/json":
-            raise fail(400, "invalid_content_type", "Content-Type must be application/json")
-        length = request.content_length
-        if length > settings.max_body_bytes:
-            raise fail(413, "batch_too_large", "Request body exceeds MAX_BODY_BYTES")
-        stream = request.environ["wsgi.input"]
-        if length < 0 and not request.environ.get("wsgi.input_terminated"):
-            raise fail(400, "invalid_body", "Content-Length is required")
-        body = stream.read(
-            min(length, settings.max_body_bytes + 1) if length >= 0 else settings.max_body_bytes + 1
-        )
-        if len(body) > settings.max_body_bytes:
-            raise fail(413, "batch_too_large", "Request body exceeds MAX_BODY_BYTES")
-        try:
-            data = json.loads(body)
-        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
-            raise fail(400, "invalid_json", "Request body must be valid JSON") from exc
+        data = read_json()
         if (
             isinstance(data, dict)
             and isinstance(data.get("events"), list)
@@ -68,6 +60,32 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
         repository.save_batch(engine, batch, request.environ["drop_viewer.received_at"])
         response.status = 204
         return ""
+
+    def read_json() -> Any:
+        if request.content_type.split(";", 1)[0].strip().lower() != "application/json":
+            raise fail(400, "invalid_content_type", "Content-Type must be application/json")
+        length = request.content_length
+        if length > settings.max_body_bytes:
+            raise fail(413, "batch_too_large", "Request body exceeds MAX_BODY_BYTES")
+        stream = request.environ["wsgi.input"]
+        if length < 0 and not request.environ.get("wsgi.input_terminated"):
+            raise fail(400, "invalid_body", "Content-Length is required")
+        body = stream.read(
+            min(length, settings.max_body_bytes + 1) if length >= 0 else settings.max_body_bytes + 1
+        )
+        if len(body) > settings.max_body_bytes:
+            raise fail(413, "batch_too_large", "Request body exceeds MAX_BODY_BYTES")
+        try:
+            return json.loads(body)
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+            raise fail(400, "invalid_json", "Request body must be valid JSON") from exc
+    def delete_patterns() -> dict[str, Any]:
+        try:
+            selection = DeletePatterns.model_validate(read_json())
+        except ValidationError as exc:
+            raise fail(400, "validation_error", "Select 1-1000 valid sample event IDs") from exc
+        deleted = repository.delete_patterns(engine, selection.sample_event_ids)
+        return {"status": "ok", "deleted": deleted}
 
     def get_drops(*, aggregate: bool = False) -> dict[str, Any]:
         def integer(name: str, minimum: int, maximum: int | None = None) -> int | None:
@@ -116,7 +134,8 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
             since=since,
             until=until,
             aggregate=aggregate,
-            sort=(choice("sort", ("count", "last_seen")) or "count") if aggregate else "count",
+            sort=(choice("sort", get_args(PatternSort)) or "count") if aggregate else "count",
+            sort_direction=choice("sort_direction", ("asc", "desc")) or "desc",
         )
 
     def get_patterns() -> dict[str, Any]:
@@ -127,3 +146,4 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
     app.post("/v1/firewall/drops")(receive_drops)
     app.get("/v1/firewall/drops")(get_drops)
     app.get("/v1/firewall/drop-patterns")(get_patterns)
+    app.delete("/v1/firewall/drop-patterns")(delete_patterns)

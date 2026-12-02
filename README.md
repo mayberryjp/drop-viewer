@@ -9,14 +9,20 @@ A small firewall drop receiver and single-page dashboard.
 
 The viewer ranks aggregated connection drop patterns, not individual log lines.
 Each row shows its occurrence count, inferred client and destination/service,
-first/last seen packet times, and drop rule/reason. Sort by **Most commonly seen**
-(the default) or **Most recently seen**. Aggregation and sorting happen in SQLite
+first/last seen packet times, and drop rule/reason. Click a data column header to
+sort; click again to reverse direction. Occurrences descending is the default.
+Aggregation and sorting happen in SQLite
 across all matching events before applying the explicit 50-pattern pages.
 One sample event remains available for full details in an opaque dialog.
 Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
 Loading, empty, API-error, retry and stale-data states are visible.
 Ten-second auto-refresh pauses beyond page one, in hidden tabs, and while
-inspecting a sample event.
+inspecting a sample event, selecting rows, or confirming deletion.
+Use a row's delete button or select rows and choose **Delete selected**.
+Select-all applies to the current page. After confirmation, all underlying logs
+for those patterns are permanently deleted, including logs hidden by search.
+Deletion resets to page one and refreshes counts. Newly received events can
+make a deleted pattern appear again.
 
 ## Run with Docker (PowerShell)
 
@@ -81,7 +87,7 @@ Change the remaining values in the relevant Compose file; add API overrides only
 when needed. Recreate containers after changes.
 The frontend contains no tokens, credentials or hardcoded production hostnames.
 
-**Private network only:** GET/read access is deliberately unauthenticated.
+**Private network only:** Viewer read and deletion access are deliberately unauthenticated.
 Published ports bind to `127.0.0.1` by default. To receive logs from another host,
 change the API binding to a specific private interface, restrict it with firewall
 rules, and use an HTTPS reverse proxy. Do not expose either port publicly without
@@ -148,7 +154,10 @@ Authorization: Bearer <INGEST_TOKEN>
 
 The API adds `received_at`: its arrival time in the backend container's local
 timezone, stored as an ISO8601 string with the numeric UTC offset, not a naive
-SQLite datetime. The UI displays this value without changing timezones.
+SQLite datetime. The UI displays times as `HH:MM:SS` without changing timezones;
+packet times are UTC and received times retain their recorded local timezone.
+Hover over first/last seen times to see the date. The sample's diagnostic JSON
+and API retain original timestamps and full precision.
 Changing `TZ` affects future arrivals only; existing offsets remain unchanged.
 
 The exporter's `timestamp` is retained separately, unchanged, including up to
@@ -204,6 +213,11 @@ datetime precision loss.
   to UTC with nanosecond precision, not arrival times.
 - `sort=count` (default) ranks by occurrences descending, then last seen.
   `sort=last_seen` ranks by last seen descending, then occurrences.
+  Other sortable fields: `first_seen`, `hostname`, `action`, `client_ip`,
+  `server_ip`, `server_port`, `protocol`, `rule_id`.
+  `sort_direction=asc|desc` controls the primary column (default `desc`).
+  Sample columns sort by the sample event; IPs sort lexically and protocols numerically.
+  Host/interface sorts by hostname; rule/reason sorts by rule ID.
   The newest sample insertion ID breaks remaining ties deterministically.
 - All filters and pagination parameters in the raw API table below also apply.
   Filtering happens **before** grouping; counts and first/last seen reflect only
@@ -213,6 +227,24 @@ datetime precision loss.
 
 Aggregation is computed from stored events on demand; no retention window or
 client-side page sampling is applied. Large databases may need query tuning.
+
+### Deleting patterns
+
+`DELETE /v1/firewall/drop-patterns` accepts JSON:
+
+```json
+{ "sample_event_ids": ["ea39c6c0-7de7-47cb-b8d7-258978501edf"] }
+```
+
+Provide 1-1000 sample UUIDs from pattern rows. The API resolves their normalized
+connection tuples using the same logic as aggregation, then atomically deletes
+**all stored events** in those patterns, independent of filters. Null endpoints,
+port zero and reversed flows use the same grouping rules. Missing sample IDs
+are ignored (safe to retry); an invalid selection returns **400**.
+The response is `{ "status": "ok", "deleted": 1234 }`, where `deleted` counts
+underlying events, not patterns. Database errors return **503** without committing.
+Events arriving after deletion remain visible. Deletion is permanent; it does not
+suppress future ingestion, and previously deleted event IDs can be ingested again.
 
 ### Raw events (compatibility / diagnostics)
 
@@ -295,7 +327,7 @@ Set-Location frontend; npm run lint; npm run typecheck; npm run test:unit; npm r
 ```
 
 Browser tests start their own Vite server and mock API responses for deterministic
-aggregate-table/sort/pagination/sample-details/search/error/retry checks.
+aggregate-table/sort/pagination/sample-details/search/deletion/error/retry checks.
 Set `E2E_BASE_URL` to test an existing
 frontend instead. Backend tests use isolated temporary SQLite files and actual
 Alembic migrations, including concurrent retries and transaction rollback.

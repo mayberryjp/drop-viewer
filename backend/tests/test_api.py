@@ -379,3 +379,108 @@ def test_patterns_summary_and_page_share_snapshot(
     finally:
         sqlalchemy_event.remove(engine, "after_cursor_execute", insert_after_count)
     assert client.get("/v1/firewall/drop-patterns").json["total"] == 2
+
+
+@pytest.mark.parametrize("sort", [
+    "count", "first_seen", "last_seen", "hostname", "action", "client_ip",
+    "server_ip", "server_port", "protocol", "rule_id",
+])
+def test_pattern_columns_sort_both_directions_before_pagination(
+    client: TestApp, event: dict[str, Any], sort: str,
+) -> None:
+    other = {
+        **event, "event_id": str(uuid4()), "hostname": "zzz-host", "action": "WOULD_DROP",
+        "timestamp": "2026-12-02T10:00:00Z", "rule_id": "zzz-rule",
+        "source": {"ip": "10.0.0.9", "port": 52000},
+        "destination": {"ip": "203.0.113.99", "port": 8443},
+        "protocol": 17,
+    }
+    other.pop("tcp_flags")
+    send(client, [event, other, {**other, "event_id": str(uuid4())}])
+    for direction, expected in (("asc", event), ("desc", other)):
+        result = client.get("/v1/firewall/drop-patterns", params={
+            "sort": sort, "sort_direction": direction, "limit": 1,
+        }).json
+        assert result["total"] == 2
+        assert result["items"][0]["sample"]["hostname"] == expected["hostname"]
+    client.get("/v1/firewall/drop-patterns?sort_direction=invalid", status=400)
+
+
+def test_delete_pattern_removes_all_normalized_logs_not_only_filtered_sample(
+    client: TestApp, event: dict[str, Any],
+) -> None:
+    reverse = {
+        **event, "event_id": str(uuid4()), "hostname": "hidden-host",
+        "source": event["destination"], "destination": {"ip": event["source"]["ip"], "port": 51000},
+    }
+    unrelated = {
+        **event, "event_id": str(uuid4()),
+        "destination": {"ip": "203.0.113.99", "port": 443},
+    }
+    send(client, [event, reverse, unrelated])
+    filtered = client.get("/v1/firewall/drop-patterns", params={"search": event["event_id"]}).json
+    assert filtered["items"][0]["count"] == 1
+    selection = {"sample_event_ids": [filtered["items"][0]["sample"]["event_id"]]}
+    result = client.delete_json("/v1/firewall/drop-patterns", selection).json
+    assert result == {"status": "ok", "deleted": 2}
+    remaining = client.get("/v1/firewall/drops").json
+    assert remaining["total"] == remaining["summary"]["total"] == 1
+    assert remaining["items"][0]["event_id"] == unrelated["event_id"]
+    assert client.delete_json("/v1/firewall/drop-patterns", selection).json["deleted"] == 0
+    send(client, [{**event, "event_id": str(uuid4())}])
+    assert client.get("/v1/firewall/drop-patterns").json["total"] == 2
+
+
+def test_bulk_delete_handles_nulls_port_zero_duplicates_and_missing_samples(
+    client: TestApp, event: dict[str, Any],
+) -> None:
+    unknown = {
+        **event, "event_id": str(uuid4()),
+        "source": {"ip": None, "port": None}, "destination": {"ip": None, "port": None},
+    }
+    zero = {**event, "event_id": str(uuid4()), "destination": {"ip": None, "port": 0}}
+    send(client, [event, unknown, zero])
+    result = client.delete_json("/v1/firewall/drop-patterns", {
+        "sample_event_ids": [unknown["event_id"], zero["event_id"], zero["event_id"], str(uuid4())],
+    }).json
+    assert result["deleted"] == 2
+    assert client.get("/v1/firewall/drops").json["items"][0]["event_id"] == event["event_id"]
+
+
+@pytest.mark.parametrize("selection", [
+    {}, {"sample_event_ids": []}, {"sample_event_ids": ["invalid"]},
+    {"sample_event_ids": [1]}, {"sample_event_ids": [str(uuid4())] * 1001},
+    {"sample_event_ids": [str(uuid4())], "all": True},
+])
+def test_delete_rejects_invalid_selection_without_removing_logs(
+    client: TestApp, event: dict[str, Any], selection: Any,
+) -> None:
+    send(client, [event])
+    assert client.delete_json(
+        "/v1/firewall/drop-patterns", selection, status=400,
+    ).json["code"] == "validation_error"
+    assert client.get("/v1/firewall/drops").json["total"] == 1
+
+
+def test_delete_database_failure_is_explicit_and_preserves_logs(
+    client: TestApp, engine: Engine, event: dict[str, Any],
+) -> None:
+    send(client, [event])
+
+    def fail_delete(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool,
+    ) -> None:
+        if statement.startswith("DELETE"):
+            from sqlalchemy.exc import OperationalError
+
+            raise OperationalError(statement, parameters, Exception("simulated failure"))
+
+    sqlalchemy_event.listen(engine, "before_cursor_execute", fail_delete)
+    try:
+        result = client.delete_json("/v1/firewall/drop-patterns", {
+            "sample_event_ids": [event["event_id"]],
+        }, status=503)
+        assert result.json["code"] == "database_unavailable"
+    finally:
+        sqlalchemy_event.remove(engine, "before_cursor_execute", fail_delete)
+    assert client.get("/v1/firewall/drops").json["total"] == 1

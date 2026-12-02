@@ -1,7 +1,46 @@
 <script setup lang="ts">
-import type { DropEvent, DropPattern } from "@/types/domain";
-defineProps<{ items: DropPattern[]; rankOffset: number }>();
-const emit = defineEmits<{ select: [event: DropEvent] }>();
+import { computed } from "vue";
+import { formatTime } from "@/services/time";
+import type { DropEvent, DropPattern, PatternSort, SortDirection } from "@/types/domain";
+
+const props = defineProps<{
+  items: DropPattern[];
+  rankOffset: number;
+  sort: PatternSort;
+  sortDirection: SortDirection;
+  selectedIds: string[];
+  disabled: boolean;
+}>();
+const emit = defineEmits<{
+  select: [event: DropEvent];
+  sort: [column: PatternSort];
+  "update:selectedIds": [ids: string[]];
+  delete: [pattern: DropPattern];
+}>();
+const columns: { key: PatternSort; title: string }[] = [
+  { key: "count", title: "Occurrences" },
+  { key: "last_seen", title: "Last seen (UTC)" },
+  { key: "first_seen", title: "First seen (UTC)" },
+  { key: "hostname", title: "Host / interface (sample)" },
+  { key: "action", title: "Action (sample)" },
+  { key: "client_ip", title: "Client IP" },
+  { key: "server_ip", title: "Destination" },
+  { key: "server_port", title: "Service port" },
+  { key: "protocol", title: "Protocol (sample)" },
+  { key: "rule_id", title: "Rule / reason (sample)" },
+];
+const allSelected = computed(() => props.items.length > 0
+  && props.items.every(item => props.selectedIds.includes(item.sample.event_id)));
+
+function toggleAll(checked: boolean): void {
+  emit("update:selectedIds", checked ? props.items.map(item => item.sample.event_id) : []);
+}
+
+function toggleRow(id: string, checked: boolean): void {
+  emit("update:selectedIds", checked
+    ? [...props.selectedIds, id]
+    : props.selectedIds.filter(selected => selected !== id));
+}
 
 function protocolName(protocol: number | null): string {
   if (protocol === null) return "Unknown";
@@ -15,34 +54,40 @@ function protocolName(protocol: number | null): string {
     <thead>
       <tr>
         <th scope="col">
+          <input
+            type="checkbox"
+            aria-label="Select all patterns on this page"
+            :checked="allSelected"
+            :indeterminate="selectedIds.length > 0 && !allSelected"
+            :disabled="disabled"
+            @change="toggleAll(($event.target as HTMLInputElement).checked)"
+          />
+        </th>
+        <th scope="col">
           Rank
         </th>
-        <th scope="col">
-          Occurrences
+        <th
+          v-for="column in columns"
+          :key="column.key"
+          scope="col"
+          :aria-sort="sort === column.key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"
+        >
+          <button
+            type="button"
+            class="column-sort"
+            :disabled="disabled"
+            @click="emit('sort', column.key)"
+          >
+            {{ column.title }}
+            <v-icon
+              v-if="sort === column.key"
+              :icon="sortDirection === 'asc' ? 'mdi-arrow-up' : 'mdi-arrow-down'"
+              size="small"
+            />
+          </button>
         </th>
         <th scope="col">
-          Last / first seen (UTC)
-        </th>
-        <th scope="col">
-          Host / interface (sample)
-        </th>
-        <th scope="col">
-          Action (sample)
-        </th>
-        <th scope="col">
-          Client IP
-        </th>
-        <th scope="col">
-          Destination / service
-        </th>
-        <th scope="col">
-          Protocol (sample)
-        </th>
-        <th scope="col">
-          Rule / reason (sample)
-        </th>
-        <th scope="col">
-          Sample
+          Actions
         </th>
       </tr>
     </thead>
@@ -52,17 +97,30 @@ function protocolName(protocol: number | null): string {
         :key="pattern.sample.event_id"
         class="event-row"
       >
+        <td>
+          <input
+            type="checkbox"
+            :aria-label="`Select pattern ${pattern.sample.event_id}`"
+            :checked="selectedIds.includes(pattern.sample.event_id)"
+            :disabled="disabled"
+            @change="toggleRow(pattern.sample.event_id, ($event.target as HTMLInputElement).checked)"
+          />
+        </td>
         <td>{{ rankOffset + index + 1 }}</td>
         <td class="font-weight-bold">
           {{ pattern.count.toLocaleString() }}
         </td>
-        <td>
-          <div class="mono">
-            {{ pattern.last_seen }}
-          </div>
-          <div class="mono muted">
-            {{ pattern.first_seen }}
-          </div>
+        <td
+          class="mono"
+          :title="pattern.last_seen.slice(0, 10)"
+        >
+          {{ formatTime(pattern.last_seen) }}
+        </td>
+        <td
+          class="mono muted"
+          :title="pattern.first_seen.slice(0, 10)"
+        >
+          {{ formatTime(pattern.first_seen) }}
         </td>
         <td>
           <div class="text-body-2">
@@ -84,11 +142,11 @@ function protocolName(protocol: number | null): string {
         <td class="mono">
           {{ pattern.client_ip ?? 'Unavailable' }}
         </td>
-        <td>
-          <div class="endpoint mono">
-            <span>{{ pattern.server_ip ?? 'Unavailable' }}</span>
-            <span class="muted">port {{ pattern.server_port ?? '-' }}</span>
-          </div>
+        <td class="mono">
+          {{ pattern.server_ip ?? 'Unavailable' }}
+        </td>
+        <td class="mono">
+          {{ pattern.server_port ?? '-' }}
         </td>
         <td class="mono">
           {{ protocolName(pattern.sample.protocol) }}
@@ -108,6 +166,15 @@ function protocolName(protocol: number | null): string {
             size="small"
             :aria-label="`View sample event ${pattern.sample.event_id}`"
             @click="emit('select', pattern.sample)"
+          />
+          <v-btn
+            icon="mdi-delete-outline"
+            variant="text"
+            size="small"
+            color="error"
+            :disabled="disabled"
+            :aria-label="`Delete pattern ${pattern.sample.event_id}`"
+            @click="emit('delete', pattern)"
           />
         </td>
       </tr>

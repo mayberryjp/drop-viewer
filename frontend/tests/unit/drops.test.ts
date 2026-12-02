@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { useDropsStore } from "@/stores/drops";
-import { listDrops } from "@/services/drops";
+import { deletePatterns, listDrops } from "@/services/drops";
+import { formatTime } from "@/services/time";
 import DropTable from "@/components/feature/DropTable.vue";
 import type { DropEvent, DropPattern, PatternResponse } from "@/types/domain";
 
-vi.mock("@/services/drops", () => ({ listDrops: vi.fn() }));
+vi.mock("@/services/drops", () => ({ listDrops: vi.fn(), deletePatterns: vi.fn() }));
 const list = vi.mocked(listDrops);
+const remove = vi.mocked(deletePatterns);
 const event: DropEvent = {
   event_id: "ea39c6c0-7de7-47cb-b8d7-258978501edf",
   timestamp: "2026-12-02T09:00:00.123456789Z",
@@ -38,6 +40,7 @@ const result: PatternResponse = {
 beforeEach(() => {
   setActivePinia(createPinia());
   list.mockReset();
+  remove.mockReset();
 });
 
 describe("drop store", () => {
@@ -46,7 +49,7 @@ describe("drop store", () => {
     const store = useDropsStore();
     store.page = 3;
     await store.load();
-    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count");
+    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count", "desc");
     await store.applySearch("host");
     expect(store.page).toBe(1);
     expect(store.items).toEqual([pattern]);
@@ -86,27 +89,73 @@ describe("drop store", () => {
     await store.applySort("last_seen");
     expect(store.page).toBe(1);
     expect(store.sort).toBe("last_seen");
-    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen");
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "desc");
+    await store.applySort("last_seen");
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "asc");
+  });
+
+  it("deletes selected patterns and reloads page one with updated totals", async () => {
+    list.mockResolvedValueOnce(result).mockResolvedValueOnce({
+      ...result, items: [], total: 0, summary: { ...result.summary, total: 0 },
+    });
+    remove.mockResolvedValue(1500);
+    const store = useDropsStore();
+    store.page = 3;
+    await store.load();
+    expect(await store.removePatterns([event.event_id])).toBe(true);
+    expect(remove).toHaveBeenCalledWith([event.event_id]);
+    expect(store.page).toBe(1);
+    expect(store.total).toBe(0);
+    expect(store.occurrences).toBe(0);
+    expect(store.deleting).toBe(false);
+  });
+
+  it("keeps records and selection retryable when deletion fails", async () => {
+    list.mockResolvedValue(result);
+    remove.mockRejectedValue(new Error("Delete failed"));
+    const store = useDropsStore();
+    await store.load();
+    expect(await store.removePatterns([event.event_id])).toBe(false);
+    expect(store.deleteError).toBe("Delete failed");
+    expect(store.items).toEqual([pattern]);
+    expect(store.deleting).toBe(false);
   });
 });
 
 it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details", async () => {
   const wrapper = mount(DropTable, {
-    props: { items: [pattern], rankOffset: 50 },
+    props: {
+      items: [pattern], rankOffset: 50, sort: "count", sortDirection: "desc",
+      selectedIds: [], disabled: false,
+    },
     global: {
       stubs: {
         VTable: { template: "<table><slot /></table>" },
         VChip: { template: "<span><slot /></span>" },
         VBtn: { template: "<button @click=\"$emit('click')\">Details</button>" },
+        VIcon: true,
       },
     },
   });
   expect(wrapper.text()).toContain("2001:db8::1");
-  expect(wrapper.text()).toContain("port 0");
+  expect(wrapper.findAll("tbody td")[9]?.text()).toBe("0");
   expect(wrapper.text()).toContain("Unavailable");
   expect(wrapper.text()).toContain("1,500");
-  expect(wrapper.find("tbody td").text()).toBe("51");
-  expect(wrapper.text()).toContain(pattern.last_seen);
-  await wrapper.get("button").trigger("click");
+  expect(wrapper.findAll("tbody td")[1]?.text()).toBe("51");
+  expect(wrapper.text()).toContain("09:00:00");
+  expect(wrapper.text()).not.toContain(".123456789Z");
+  await wrapper.get(`button[aria-label="View sample event ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("select")?.[0]).toEqual([event]);
+  await wrapper.get("thead button").trigger("click");
+  expect(wrapper.emitted("sort")?.[0]).toEqual(["count"]);
+  await wrapper.get('input[aria-label="Select all patterns on this page"]').setValue(true);
+  expect(wrapper.emitted("update:selectedIds")?.[0]).toEqual([[event.event_id]]);
+  await wrapper.get(`button[aria-label="Delete pattern ${event.event_id}"]`).trigger("click");
+  expect(wrapper.emitted("delete")?.[0]).toEqual([pattern]);
+});
+
+it("shows only HH:MM:SS while preserving the timestamp's recorded timezone", () => {
+  expect(formatTime(event.timestamp)).toBe("09:00:00");
+  expect(formatTime(event.received_at)).toBe("18:00:00");
+  expect(formatTime("2026-12-02T00:01:02Z")).toBe("00:01:02");
 });

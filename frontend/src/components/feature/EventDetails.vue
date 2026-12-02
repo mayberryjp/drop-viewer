@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { DropEvent } from "@/types/domain";
+import { formatTime } from "@/services/time";
 defineProps<{ event: DropEvent | null }>();
 const emit = defineEmits<{ close: [] }>();
 </script>
@@ -28,10 +29,10 @@ const emit = defineEmits<{ close: [] }>();
         />
       </div>
       <p class="text-body-2 mb-2">
-        <strong>Received (container local):</strong> {{ event.received_at }}
+        <strong>Received (container local):</strong> {{ formatTime(event.received_at) }}
       </p>
       <p class="text-body-2 mb-4">
-        <strong>Packet timestamp (original UTC):</strong> {{ event.timestamp }}
+        <strong>Packet timestamp (UTC):</strong> {{ formatTime(event.timestamp) }}
       </p>
       <v-divider class="mb-4" />
       <pre class="details-json mono">{{ JSON.stringify(event, null, 2) }}</pre>
