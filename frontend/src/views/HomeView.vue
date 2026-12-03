@@ -83,7 +83,7 @@ onMounted(() => {
       && !notesPattern.value) {
       void store.load();
     }
-  }, 10000);
+  }, 60000);
 });
 onUnmounted(() => { clearInterval(timer); store.cancel(); });
 </script>
@@ -151,7 +151,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           :disabled="updatingVisibility || pendingHide.length > 0"
           @update:model-value="store.applyShowHidden($event === true)"
         />
-        <span class="text-caption muted">Click column headers to sort / Refreshes every 10s</span>
+        <span class="text-caption muted">Click column headers to sort / Refreshes every minute</span>
       </form>
       <v-divider />
       <v-alert

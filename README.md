@@ -16,7 +16,7 @@ across all matching events before applying the explicit 50-pattern pages.
 One sample event remains available for full details in an opaque dialog.
 Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
 Loading, empty, API-error, retry and stale-data states are visible.
-Ten-second auto-refresh pauses beyond page one, in hidden tabs, and while
+One-minute auto-refresh pauses beyond page one, in hidden tabs, and while
 inspecting a sample event, selecting rows, confirming hiding, or editing notes.
 Use a row's hide button or select rows and choose **Hide selected**.
 Select-all applies to the current page. Hiding keeps every underlying log and

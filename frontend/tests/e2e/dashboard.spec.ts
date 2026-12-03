@@ -24,6 +24,27 @@ const data = {
   summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
 
+test("auto-refresh waits a full minute and manual refresh remains available", async ({ page }) => {
+  let requests = 0;
+  await page.clock.install({ time: new Date("2026-12-03T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-03T00:00:01Z"));
+  await page.route("**/v1/firewall/drop-patterns?**", route => {
+    requests++;
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
+  expect(requests).toBe(1);
+  await page.clock.runFor(59999);
+  expect(requests).toBe(1);
+  await page.clock.runFor(1);
+  await expect.poll(() => requests).toBe(2);
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await expect(refresh).not.toHaveClass(/v-btn--loading/);
+  await refresh.click();
+  await expect.poll(() => requests).toBe(3);
+});
+
 test("view ranked patterns, inspect a sample and search", async ({ page }) => {
   await page.route("**/v1/firewall/drop-patterns?**", route => {
     const search = new URL(route.request().url()).searchParams.get("search");
@@ -260,7 +281,7 @@ test("preserve the notes draft after a failed save and pause auto-refresh while 
   await expect(input).toHaveValue("Prior findings");
   await input.fill("New findings");
   const getsBefore = gets;
-  await page.clock.fastForward(30000);
+  await page.clock.fastForward(180000);
   expect(gets).toBe(getsBefore);
   await dialog.getByRole("button", { name: "Save notes", exact: true }).click();
   await expect(dialog.getByRole("alert", { name: "Notes save failed" })).toContainText("temporarily unavailable");
