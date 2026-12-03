@@ -13,6 +13,12 @@ first/last seen packet times, and drop rule/reason. Click a data column header t
 sort; click again to reverse direction. Occurrences descending is the default.
 Aggregation and sorting happen in SQLite
 across all matching events before applying the explicit 50-pattern pages.
+Normalized connection dimensions are SQLite-generated columns with a covering
+index for aggregation; hidden-pattern lookups have a matching composite index.
+The indexes are maintained automatically as events arrive. Existing databases
+are upgraded at backend startup without deleting events, visibility settings,
+or notes. The first upgraded startup builds the index over existing history
+and can take longer; allow it to finish before sending viewer requests.
 One sample event remains available for full details in an opaque dialog.
 Press Enter to search by host/IP/interface/rule/event ID, or Escape to clear.
 Loading, empty, API-error, retry and stale-data states are visible.

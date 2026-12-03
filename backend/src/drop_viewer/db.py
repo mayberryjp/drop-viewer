@@ -6,6 +6,7 @@ from alembic.config import Config
 from sqlalchemy import (
     JSON,
     Column,
+    Computed,
     Connection,
     Engine,
     Index,
@@ -38,10 +39,33 @@ drops = Table(
     Column("rule_id", String, nullable=False),
     Column("protocol", Integer),
     Column("payload", JSON, nullable=False),
+    Column("client_ip", String, Computed(
+        "CASE WHEN json_extract(payload, '$.source.port')"
+        " < json_extract(payload, '$.destination.port')"
+        " THEN destination_ip ELSE source_ip END",
+        persisted=False,
+    )),
+    Column("server_ip", String, Computed(
+        "CASE WHEN json_extract(payload, '$.source.port')"
+        " < json_extract(payload, '$.destination.port')"
+        " THEN source_ip ELSE destination_ip END",
+        persisted=False,
+    )),
+    Column("server_port", Integer, Computed(
+        "CASE WHEN json_extract(payload, '$.source.port')"
+        " < json_extract(payload, '$.destination.port')"
+        " THEN json_extract(payload, '$.source.port')"
+        " ELSE json_extract(payload, '$.destination.port') END",
+        persisted=False,
+    )),
 )
 Index("ix_drop_viewer_timestamp", drops.c.timestamp_key)
 Index("ix_drop_viewer_host_id", drops.c.hostname, drops.c.id)
 Index("ix_drop_viewer_action_id", drops.c.action, drops.c.id)
+Index(
+    "ix_drop_viewer_pattern", drops.c.client_ip, drops.c.server_ip, drops.c.server_port,
+    drops.c.timestamp_key, drops.c.action, drops.c.hostname,
+)
 
 hidden_patterns = Table(
     "drop_viewer_hidden_patterns",
@@ -50,6 +74,10 @@ hidden_patterns = Table(
     Column("client_ip", String),
     Column("server_ip", String),
     Column("server_port", Integer),
+)
+Index(
+    "ix_drop_viewer_hidden_pattern",
+    hidden_patterns.c.client_ip, hidden_patterns.c.server_ip, hidden_patterns.c.server_port,
 )
 
 pattern_notes = Table(

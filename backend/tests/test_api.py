@@ -7,11 +7,13 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from alembic.config import Config
 from conftest import TOKEN
 from sqlalchemy import Engine, text
 from sqlalchemy import event as sqlalchemy_event
 from webtest import TestApp
 
+from alembic import command
 from drop_viewer import repository
 from drop_viewer.db import arrival_time, create_database, migrate
 from drop_viewer.schemas import DropBatch, local_timestamp
@@ -189,6 +191,76 @@ def test_migration_restart_and_storage(
             assert json.loads(payload)["timestamp"] == event["timestamp"]
     finally:
         reopened.dispose()
+
+
+@pytest.mark.parametrize(("source_port", "destination_port"), [
+    (42000, 443), (443, 42000), (None, None), (None, 443), (42000, None),
+    (443, 443), (42000, 0), (0, 42000),
+])
+def test_pattern_index_upgrade_preserves_existing_events_visibility_and_notes(
+    client: TestApp, engine: Engine, event: dict[str, Any],
+    source_port: int | None, destination_port: int | None,
+) -> None:
+    event["source"]["port"] = source_port
+    event["destination"]["port"] = destination_port
+    send(client, [event])
+    client.put_json("/v1/firewall/drop-patterns/notes", {
+        "sample_event_id": event["event_id"], "notes": "Keep these notes",
+    })
+    client.patch_json("/v1/firewall/drop-patterns", {
+        "sample_event_ids": [event["event_id"]], "hidden": True,
+    })
+    expected = client.get("/v1/firewall/drop-patterns?include_hidden=true").json["items"]
+    config = Config("alembic.ini")
+    config.set_main_option("script_location", "alembic")
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0003")
+    migrate(engine)
+    assert client.get("/v1/firewall/drop-patterns").json["items"] == []
+    assert client.get(
+        "/v1/firewall/drop-patterns?include_hidden=true",
+    ).json["items"] == expected
+    send(client, [{**event, "event_id": str(uuid4())}])
+    pattern = client.get("/v1/firewall/drop-patterns?include_hidden=true").json["items"][0]
+    assert pattern["count"] == 2
+    assert pattern["hidden"] is True
+    assert pattern["notes"] == "Keep these notes"
+    assert client.get("/v1/firewall/drops").json["total"] == 0
+
+
+def test_pattern_queries_use_indexes_for_grouping_and_hidden_lookups(
+    client: TestApp, engine: Engine, event: dict[str, Any],
+) -> None:
+    send(client, [event])
+    client.patch_json("/v1/firewall/drop-patterns", {
+        "sample_event_ids": [event["event_id"]], "hidden": True,
+    })
+    statements: list[tuple[str, Any]] = []
+
+    def capture(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool,
+    ) -> None:
+        if statement.startswith("SELECT"):
+            statements.append((statement, parameters))
+
+    sqlalchemy_event.listen(engine, "before_cursor_execute", capture)
+    try:
+        client.get("/v1/firewall/drop-patterns?limit=50")
+    finally:
+        sqlalchemy_event.remove(engine, "before_cursor_execute", capture)
+    with engine.connect() as connection:
+        for statement, parameters in statements:
+            plan = "\n".join(
+                row[3] for row in connection.exec_driver_sql(
+                    "EXPLAIN QUERY PLAN " + statement, parameters,
+                )
+            )
+            assert "SEARCH drop_viewer_hidden_patterns USING COVERING INDEX" in plan
+            assert "SCAN drop_viewer_hidden_patterns" not in plan
+            if "GROUP BY" in statement:
+                assert "USING INDEX ix_drop_viewer_pattern" in plan
+                assert "USE TEMP B-TREE FOR GROUP BY" not in plan
 
 
 def test_summary_and_page_share_a_snapshot(

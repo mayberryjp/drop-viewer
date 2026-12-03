@@ -9,14 +9,7 @@ from drop_viewer.schemas import DropBatch, local_timestamp, timestamp_key
 
 
 def pattern_dimensions() -> list[ColumnElement[Any]]:
-    source_port = drops.c.payload["source"]["port"].as_integer()
-    destination_port = drops.c.payload["destination"]["port"].as_integer()
-    reverse = source_port < destination_port
-    return [
-        case((reverse, drops.c.destination_ip), else_=drops.c.source_ip).label("client_ip"),
-        case((reverse, drops.c.source_ip), else_=drops.c.destination_ip).label("server_ip"),
-        case((reverse, source_port), else_=destination_port).label("server_port"),
-    ]
+    return [drops.c.client_ip, drops.c.server_ip, drops.c.server_port]
 
 
 def pattern_key() -> ColumnElement[str]:
