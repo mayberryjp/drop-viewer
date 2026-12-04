@@ -55,10 +55,11 @@ docker build -t drop-viewer-frontend:dev .\frontend; if ($LASTEXITCODE -ne 0) { 
 docker compose -f docker-compose.backend.yml up -d;
 ```
 
-Set `BACKEND_URL` to your backend's actual address, reachable **from the frontend
-container**, then start the frontend:
+Set `BACKEND_URL` to your backend's actual address, reachable **from the browser**,
+then start the frontend:
 
 ```powershell
+$env:BACKEND_URL = "http://localhost:8000";
 docker compose -f docker-compose.frontend.yml up -d;
 ```
 
@@ -68,7 +69,7 @@ There is deliberately no default backend hostname, IP address or shared network.
 
 Open **http://localhost:3030**. Send exporter batches to
 **http://localhost:8000/v1/firewall/drops** with your bearer token.
-The same API path is also proxied on frontend port 3030.
+The browser calls the backend directly; frontend port 3030 does not proxy API requests.
 
 Deployment is split into `docker-compose.backend.yml` and
 `docker-compose.frontend.yml`; no `.env` file is needed. Both reference already-built
@@ -78,8 +79,10 @@ that duplicate API defaults are omitted.
 
 The files use different project names and independent networks. They can run on
 different hosts. Configure routing, published API binding and firewall access for
-your deployment; the frontend reaches the API only through `BACKEND_URL`.
-Start the backend before the frontend so Nginx can resolve its configured address.
+your deployment; the browser reaches the API at `BACKEND_URL`, not through Nginx.
+For remote viewers, use a backend hostname or IP reachable from their machines,
+not `localhost` or a Docker-only service name. An HTTPS frontend requires an HTTPS
+backend to avoid browser mixed-content blocking.
 
 The Docker publish workflow runs quality checks and builds both images on `main` and on manual dispatch,
 using the supplied standards' Docker Hub namespace (`mayberry4477`) and immutable
@@ -97,9 +100,9 @@ namespace if needed. No separate backend CI workflow is included, per the standa
 | `WEB_PORT` | `3030` | Published frontend port. |
 | `DATABASE_URL` | `sqlite:////data/drops.db` in Compose | Backend file-backed SQLite URL. Local Python default: `sqlite:///drops.db`. |
 | `API_LISTEN_ADDRESS` | `0.0.0.0` in Compose | API bind address inside the container. Local Python default: `127.0.0.1`. |
-| `MAX_BODY_BYTES` | `2097152` | API default and frontend Compose setting; keep both aligned if changing the ceiling. |
+| `MAX_BODY_BYTES` | `2097152` | API request-body limit; add to backend Compose environment to override. |
 | `LOG_LEVEL` | `INFO` | API default; add to backend Compose environment if needed. |
-| `BACKEND_URL` | Required | HTTP(S) API origin reachable from the frontend container, with no path or trailing slash. |
+| `BACKEND_URL` | Required | HTTP(S) API origin reachable from the browser, with no path or trailing slash. Served as public runtime configuration; never include credentials. |
 
 `TZ`, `INGEST_TOKEN`, `API_PORT`, `WEB_PORT`, and `BACKEND_URL` support shell overrides.
 Change the remaining values in the relevant Compose file; add API overrides only
@@ -371,8 +374,10 @@ Then start the frontend in another terminal:
 Set-Location frontend; npm run dev;
 ```
 
-Vite proxies `/v1` to `127.0.0.1:8000` locally. In production Nginx proxies
-to `BACKEND_URL`. VS Code tasks are provided for running/building the components
+The browser calls `http://127.0.0.1:8000/v1` directly locally. Change
+`frontend/public/config.js` to use another local API origin. In Docker, Nginx serves
+`/config.js` using `BACKEND_URL` at container startup, without rebuilding the image.
+Neither Vite nor Nginx proxies API requests. VS Code tasks are provided for running/building the components
 and running backend tests; the backend task requires `INGEST_TOKEN` in its environment.
 `BUILD_SOURCEMAPS=true` enables frontend sourcemaps at build time (off by default).
 

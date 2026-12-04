@@ -1,7 +1,13 @@
 import axios from "axios";
 
+declare global {
+  interface Window {
+    DROP_VIEWER_BACKEND_URL: string;
+  }
+}
+
 export const api = axios.create({
-  baseURL: "/v1",
+  baseURL: `${window.DROP_VIEWER_BACKEND_URL.replace(/\/$/, "")}/v1`,
   timeout: 15000,
   headers: { Accept: "application/json" },
 });

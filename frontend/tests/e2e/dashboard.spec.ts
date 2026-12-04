@@ -24,6 +24,22 @@ const data = {
   summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
 
+test("calls the runtime-configured backend directly from the browser", async ({ page }) => {
+  await page.route("**/config.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: 'window.DROP_VIEWER_BACKEND_URL = "https://api.example.test:8443";',
+  }));
+  await page.route("https://api.example.test:8443/v1/firewall/drop-patterns?**", route =>
+    route.fulfill({ json: data }),
+  );
+  const request = page.waitForRequest(
+    request => request.url().startsWith("https://api.example.test:8443/v1/"),
+  );
+  await page.goto("/");
+  expect(new URL((await request).url()).origin).not.toBe(new URL(page.url()).origin);
+  await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
+});
+
 test("auto-refresh waits a full minute and manual refresh remains available", async ({ page }) => {
   let requests = 0;
   await page.clock.install({ time: new Date("2026-12-03T00:00:00Z") });
