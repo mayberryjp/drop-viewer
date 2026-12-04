@@ -25,6 +25,8 @@ Loading, empty, API-error, retry and stale-data states are visible.
 One-minute auto-refresh pauses beyond page one, in hidden tabs, and while
 inspecting a sample event, selecting rows, confirming hiding, or editing notes.
 Use a row's hide button or select rows and choose **Hide selected**.
+The confirmation closes as soon as hiding is saved, while the table reloads.
+If hiding fails, the popup stays open with an error so you can retry.
 Select-all applies to the current page. Hiding keeps every underlying log and
 suppresses the entire connection pattern, including future matching events.
 Enable **Show hidden** to include hidden patterns, marked **Hidden**, then use

@@ -165,6 +165,41 @@ test("hide a pattern, show hidden patterns, restore it, and toggle back", async 
   expect(visibilityCalls).toBe(2);
 });
 
+test("close the hide confirmation before a slow table reload finishes", async ({ page }) => {
+  let hidden = false;
+  let visibilityCalls = 0;
+  let releaseReload!: () => void;
+  const reload = new Promise<void>(resolve => { releaseReload = resolve; });
+  await page.route("**/v1/firewall/drop-patterns**", async route => {
+    if (route.request().method() === "PATCH") {
+      expect(route.request().postDataJSON()).toEqual({
+        sample_event_ids: [event.event_id], hidden: true,
+      });
+      visibilityCalls++;
+      hidden = true;
+      return route.fulfill({ json: { status: "ok", updated: 1 } });
+    }
+    if (hidden) await reload;
+    return route.fulfill({ json: hidden
+      ? { ...data, items: [], total: 0, summary: { ...data.summary, total: 0 } }
+      : data });
+  });
+  await page.goto("/");
+  await page.getByRole("checkbox", { name: `Select pattern ${event.event_id}` }).check();
+  await page.getByRole("button", { name: "Hide selected (1)", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm hiding patterns" });
+  await dialog.getByRole("button", { name: "Hide patterns", exact: true }).click();
+  try {
+    await expect(dialog).not.toBeVisible();
+    await expect(page.getByLabel("Loading firewall drops")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Hide selected (0)", exact: true })).toBeDisabled();
+    expect(visibilityCalls).toBe(1);
+  } finally {
+    releaseReload();
+  }
+  await expect(page.getByRole("heading", { name: "No matching drop patterns" })).toBeVisible();
+});
+
 test("bulk-select patterns and retry failed hiding without losing the selection", async ({ page }) => {
   const secondId = "b9c9fb71-29a1-4ad3-922d-2f925d7f228a";
   let failed = true;

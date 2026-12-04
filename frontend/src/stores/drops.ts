@@ -85,7 +85,7 @@ export const useDropsStore = defineStore("drops", () => {
     }
     items.value = [];
     page.value = 1;
-    await load();
+    void load();
     return true;
   }
 
