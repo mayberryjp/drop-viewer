@@ -1,5 +1,5 @@
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from alembic.config import Config
@@ -29,6 +29,7 @@ drops = Table(
     Column("event_id", String, nullable=False, unique=True),
     Column("timestamp_key", String, nullable=False),
     Column("received_at", String, nullable=False),
+    Column("received_at_key", String, nullable=False, server_default=""),
     Column("hostname", String, nullable=False),
     Column("interface", String, nullable=False),
     Column("action", String, nullable=False),
@@ -60,6 +61,7 @@ drops = Table(
     )),
 )
 Index("ix_drop_viewer_timestamp", drops.c.timestamp_key)
+Index("ix_drop_viewer_received", drops.c.received_at_key)
 Index("ix_drop_viewer_host_id", drops.c.hostname, drops.c.id)
 Index("ix_drop_viewer_action_id", drops.c.action, drops.c.id)
 Index(
@@ -121,3 +123,10 @@ def migrate(engine: Engine) -> None:
 
 def arrival_time() -> str:
     return datetime.now().astimezone().isoformat(timespec="microseconds")
+
+
+def arrival_time_key(value: str) -> str:
+    timestamp = datetime.fromisoformat(value)
+    if timestamp.utcoffset() is None:
+        raise ValueError("received_at must include a timezone offset")
+    return timestamp.astimezone(UTC).isoformat(timespec="microseconds")

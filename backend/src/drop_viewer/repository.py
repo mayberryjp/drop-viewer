@@ -4,7 +4,7 @@ from sqlalchemy import Engine, and_, case, delete, func, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.sql.elements import ColumnElement
 
-from drop_viewer.db import arrival_time, drops, hidden_patterns, pattern_notes
+from drop_viewer.db import arrival_time, arrival_time_key, drops, hidden_patterns, pattern_notes
 from drop_viewer.schemas import DropBatch, local_timestamp, timestamp_key
 
 
@@ -65,6 +65,7 @@ def set_patterns_hidden(engine: Engine, sample_event_ids: list[str], hidden: boo
 
 
 def save_batch(engine: Engine, batch: DropBatch, received_at: str) -> None:
+    received_at_key = arrival_time_key(received_at)
     with engine.begin() as connection:
         for event in batch.events:
             payload = event.model_dump(exclude_unset=True)
@@ -74,6 +75,7 @@ def save_batch(engine: Engine, batch: DropBatch, received_at: str) -> None:
                     event_id=event.event_id,
                     timestamp_key=timestamp_key(event.timestamp),
                     received_at=received_at,
+                    received_at_key=received_at_key,
                     hostname=event.hostname,
                     interface=event.interface,
                     action=event.action,
@@ -87,6 +89,29 @@ def save_batch(engine: Engine, batch: DropBatch, received_at: str) -> None:
                 )
                 .on_conflict_do_nothing(index_elements=["event_id"])
             )
+
+
+def purge_expired(engine: Engine, cutoff: str) -> tuple[int, int, int]:
+    remaining_hidden = select(1).select_from(drops).where(
+        and_(*[
+            dimension.is_not_distinct_from(hidden_patterns.c[dimension.name])
+            for dimension in pattern_dimensions()
+        ])
+    ).correlate(hidden_patterns).exists()
+    remaining_notes = select(1).select_from(drops).where(
+        pattern_key() == pattern_notes.c.pattern_key,
+    ).correlate(pattern_notes).exists()
+    with engine.begin() as connection:
+        events_deleted = connection.execute(
+            delete(drops).where(drops.c.received_at_key < arrival_time_key(cutoff)),
+        ).rowcount
+        hidden_deleted = connection.execute(
+            delete(hidden_patterns).where(~remaining_hidden),
+        ).rowcount
+        notes_deleted = connection.execute(
+            delete(pattern_notes).where(~remaining_notes),
+        ).rowcount
+    return events_deleted, hidden_deleted, notes_deleted
 
 
 def list_drops(

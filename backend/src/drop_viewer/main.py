@@ -6,6 +6,7 @@ from waitress import serve
 from drop_viewer.api.app import create_app
 from drop_viewer.config import Settings
 from drop_viewer.db import create_database, migrate
+from drop_viewer.retention import retention_worker
 
 
 def main() -> None:
@@ -16,17 +17,21 @@ def main() -> None:
         stream=sys.stdout,
     )
     engine = create_database(settings.database_url)
-    migrate(engine)
-    app = create_app(settings, engine)
-    serve(
-        app,
-        host=settings.api_listen_address,
-        port=settings.api_port,
-        threads=4,
-        max_request_body_size=settings.max_body_bytes,
-        expose_tracebacks=False,
-        clear_untrusted_proxy_headers=True,
-    )
+    try:
+        migrate(engine)
+        app = create_app(settings, engine)
+        with retention_worker(engine):
+            serve(
+                app,
+                host=settings.api_listen_address,
+                port=settings.api_port,
+                threads=4,
+                max_request_body_size=settings.max_body_bytes,
+                expose_tracebacks=False,
+                clear_untrusted_proxy_headers=True,
+            )
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":

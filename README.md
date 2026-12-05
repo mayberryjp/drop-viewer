@@ -27,7 +27,7 @@ inspecting a sample event, selecting rows, confirming hiding, or editing notes.
 Use a row's hide button or select rows and choose **Hide selected**.
 The confirmation closes as soon as hiding is saved, while the table reloads.
 If hiding fails, the popup stays open with an error so you can retry.
-Select-all applies to the current page. Hiding keeps every underlying log and
+Select-all applies to the current page. Hiding does not delete underlying logs and
 suppresses the entire connection pattern, including future matching events.
 Enable **Show hidden** to include hidden patterns, marked **Hidden**, then use
 their restore buttons or **Restore selected** to bring them back to the default view.
@@ -60,6 +60,26 @@ page one and refreshes immediately. Search and 50-event pages allow browsing
 history; auto-refresh pauses beyond page one. Manual refresh, empty, error,
 retry, and stale-data states remain available. Packet and arrival times use
 the API container's local timezone.
+
+## Retention
+
+Stored drops are retained for **30 days from their received time**, not their
+packet timestamp. The backend permanently deletes older events **at startup
+and every 24 hours while running**, including hidden events. Events exactly
+at the cutoff are kept. Because cleanup is daily, an event can remain for up
+to one extra day before the next cleanup.
+
+When a pattern has no remaining events, its investigation notes and hidden
+setting are also deleted. Metadata for patterns with retained events stays
+intact. A later event for an expired pattern starts without prior notes or
+hidden settings. Cleanup commits events and orphaned metadata together;
+counts and failures are logged. A startup cleanup failure prevents startup;
+a scheduled database failure rolls back and retries at the next daily cleanup.
+
+Existing databases receive an indexed, normalized UTC arrival key at startup,
+preserving the original local arrival timestamp. The first upgrade backfills
+existing history and may take longer. SQLite reuses deleted space for future
+events; cleanup does not shrink the database file.
 
 ## Run with Docker (PowerShell)
 
