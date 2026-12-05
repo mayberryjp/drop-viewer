@@ -1,13 +1,13 @@
 # Drop Viewer
 
-A small firewall drop receiver and single-page dashboard.
+A small firewall drop receiver with pattern and live-event dashboards.
 
 - **Backend:** Python 3.12+, Bottle, Waitress, Pydantic, SQLAlchemy and Alembic.
 - **Storage:** file-backed SQLite, WAL mode, atomic batches, unique event IDs.
 - **Frontend:** Vue 3, TypeScript, Vite, Vuetify, Pinia and Vue Router.
 - **Deployment:** separate non-root API and Nginx containers; one persistent data volume.
 
-The viewer ranks aggregated connection drop patterns, not individual log lines.
+The **Patterns** tab (`/`) ranks aggregated connection drop patterns, not individual log lines.
 Each row shows its occurrence count, inferred client and destination/service,
 first/last seen packet times, and drop rule/reason. Click a data column header to
 sort; click again to reverse direction. Occurrences descending is the default.
@@ -42,6 +42,24 @@ Failed saves keep the draft open with an error so you can retry.
 Notes persist in SQLite across restarts, are shared by all viewers, and stay
 with the normalized connection pattern through new matching events, hiding,
 restoring, searching, and pagination.
+
+The **Live drops** tab (`/live`) displays individual stored events in structured
+columns, newest arrival first, with full JSON available through **Details**.
+The table shows only the received timestamp, with compact **Dest port** and
+**Protocol** headers. Packet time, event ID, policy generation, source port,
+and IP version are available in **Details**, not as table columns.
+Columns stay on one line and use ellipsis when values do not fit; hover for the
+full value or open **Details**. The table expands with its rows and uses normal
+page scrolling, without an inner scroll area.
+Repeated drops remain separate rows; this view does not group or deduplicate
+events, and includes events belonging to hidden patterns. The existing ingestion
+contract still ignores retries of the same event ID.
+It polls the raw-events API every two seconds on page one while the browser tab
+is visible. **Pause live** freezes automatic refresh; **Resume live** returns to
+page one and refreshes immediately. Search and 50-event pages allow browsing
+history; auto-refresh pauses beyond page one. Manual refresh, empty, error,
+retry, and stale-data states remain available. Packet and arrival times use
+the API container's local timezone.
 
 ## Run with Docker (PowerShell)
 

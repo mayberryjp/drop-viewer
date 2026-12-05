@@ -24,6 +24,153 @@ const data = {
   summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
 
+test("live tab shows repeated raw events, newest arrivals first, with structured data and details", async ({ page }) => {
+  const newer = { ...event, event_id: "b9c9fb71-29a1-4ad3-922d-2f925d7f228a",
+    received_at: "2026-12-03T08:00:01.123456+09:00" };
+  await page.route("**/v1/firewall/drop-patterns?**", route => route.fulfill({ json: data }));
+  await page.route("**/v1/firewall/drops?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("include_hidden")).toBe("true");
+    expect(params.get("limit")).toBe("50");
+    expect(params.get("offset")).toBe("0");
+    return route.fulfill({ json: { ...data, items: [newer, event], total: 2 } });
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Live drops", exact: true }).click();
+  await expect(page).toHaveURL(/\/live$/);
+  await expect(page.getByRole("tab", { name: "Live drops", exact: true })).toHaveAttribute("aria-selected", "true");
+  const rows = page.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).getByRole("button", { name: `View event ${newer.event_id}`, exact: true })).toHaveCount(1);
+  await expect(rows.nth(1).getByRole("button", { name: `View event ${event.event_id}`, exact: true })).toHaveCount(1);
+  await expect(page.getByRole("columnheader", { name: "Policy generation", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "Event ID", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "Packet time (API local)", exact: true })).toHaveCount(0);
+  await expect(rows.nth(0).getByRole("cell", { name: "2026-12-03 08:00:01", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Source port", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "IP version", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "Dest port", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Protocol", exact: true })).toBeVisible();
+  await expect(rows.nth(0).getByRole("cell", { name: "42000", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: `View event ${newer.event_id}`, exact: true }).click();
+  await expect(page.getByRole("dialog").locator("pre")).toContainText(newer.event_id);
+  await expect(page.getByRole("dialog").locator("pre")).toContainText('"policy_generation": 1');
+  await expect(page.getByRole("dialog").locator("pre")).toContainText(newer.timestamp_local);
+  await expect(page.getByRole("dialog").locator("pre")).toContainText('"ip_version": 4');
+  await expect(page.getByRole("dialog").locator("pre")).toContainText('"port": 42000');
+  await page.getByRole("button", { name: "Close event details" }).click();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Live firewall drops", exact: true })).toBeVisible();
+  await expect(rows).toHaveCount(2);
+  await page.getByRole("tab", { name: "Patterns", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("cell", { name: "1,234", exact: true })).toBeVisible();
+});
+
+test("live table keeps columns on one line and uses page scrolling instead of inner scrollbars", async ({ page }) => {
+  const items = Array.from({ length: 20 }, (_, index) => ({
+    ...event,
+    event_id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    hostname: "a-long-container-hostname-for-layout-testing",
+    action: "WOULD_DROP", ip_version: 6,
+    source: { ip: "2001:db8:1234:5678:abcd:ef01:2345:6789", port: 42000 },
+    rule_id: "a-long-unbroken-firewall-rule-name-that-must-remain-readable",
+  }));
+  await page.route("**/v1/firewall/drops?**", route => route.fulfill({
+    json: { ...data, items, total: items.length },
+  }));
+  await page.goto("/live");
+  await expect(page.locator("tbody tr")).toHaveCount(items.length);
+  await expect(page.locator("tbody tr").first().locator("td").nth(1)).toHaveAttribute("title", items[0]!.hostname);
+  await expect(page.locator("tbody tr").first().locator("td").nth(11)).toHaveAttribute("title", items[0]!.rule_id);
+  await page.getByRole("button", { name: "Pause live", exact: true }).click();
+  for (const width of [1440, 1024, 768, 360]) {
+    await page.setViewportSize({ width, height: 720 });
+    const cells = await page.locator(".live-events-table th, .live-events-table td").evaluateAll(elements =>
+      elements.map(element => getComputedStyle(element).whiteSpace),
+    );
+    expect(cells.every(value => value === "nowrap"), `single-line columns at ${width}px`).toBe(true);
+    const sizes = await page.locator(".live-events-table .v-table__wrapper").evaluate(element => ({
+      width: element.clientWidth, scrollWidth: element.scrollWidth,
+      height: element.clientHeight, scrollHeight: element.scrollHeight,
+      pageWidth: document.documentElement.clientWidth,
+      pageScrollWidth: document.documentElement.scrollWidth,
+      pageHeight: document.documentElement.clientHeight,
+      pageScrollHeight: document.documentElement.scrollHeight,
+    }));
+    expect(sizes.scrollWidth, `table horizontal overflow at ${width}px`).toBeLessThanOrEqual(sizes.width);
+    expect(sizes.scrollHeight, `table vertical overflow at ${width}px`).toBeLessThanOrEqual(sizes.height);
+    expect(sizes.pageScrollWidth, `page horizontal overflow at ${width}px`).toBeLessThanOrEqual(sizes.pageWidth);
+    expect(sizes.pageScrollHeight).toBeGreaterThan(sizes.pageHeight);
+  }
+  await page.locator("tbody tr").last().getByRole("button").click();
+  await expect(page.getByRole("dialog").locator("pre")).toContainText(items[19]!.rule_id);
+});
+
+test("live polling updates every two seconds, supports pause and history, and stops on navigation", async ({ page }) => {
+  let requests = 0;
+  await page.clock.install({ time: new Date("2026-12-03T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-03T00:00:01Z"));
+  await page.route("**/v1/firewall/drop-patterns?**", route => route.fulfill({ json: data }));
+  await page.route("**/v1/firewall/drops?**", route => {
+    requests++;
+    const params = new URL(route.request().url()).searchParams;
+    const secondPage = params.get("offset") === "50";
+    return route.fulfill({ json: { ...data, total: 51, items: [{
+      ...event, hostname: secondPage ? "history-host" : `live-host-${requests}`,
+    }] } });
+  });
+  await page.goto("/live");
+  await expect(page.getByRole("cell", { name: "live-host-1", exact: true })).toBeVisible();
+  await page.clock.runFor(1999);
+  expect(requests).toBe(1);
+  await page.clock.runFor(1);
+  await expect(page.getByRole("cell", { name: "live-host-2", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Pause live", exact: true }).click();
+  await page.clock.runFor(4000);
+  expect(requests).toBe(2);
+  await page.getByRole("button", { name: "Resume live", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "live-host-3", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "history-host", exact: true })).toBeVisible();
+  await page.clock.runFor(4000);
+  expect(requests).toBe(4);
+  await page.getByRole("textbox", { name: "Search drops" }).fill("host");
+  await page.getByRole("textbox", { name: "Search drops" }).press("Enter");
+  await expect(page.getByRole("cell", { name: "live-host-5", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Patterns", exact: true }).click();
+  await page.clock.runFor(1);
+  await expect(page.getByRole("heading", { name: "Firewall drop patterns", exact: true })).toBeVisible();
+  await page.clock.runFor(4000);
+  expect(requests).toBe(5);
+});
+
+test("live view exposes stale data and retry errors, and search can show an empty result", async ({ page }) => {
+  let failed = false;
+  await page.route("**/v1/firewall/drops?**", route => {
+    const search = new URL(route.request().url()).searchParams.get("search");
+    return route.fulfill(failed ? { status: 503, json: { error: "Database unavailable" } } : {
+      json: { ...data, items: search ? [] : [event], total: search ? 0 : 1 },
+    });
+  });
+  await page.goto("/live");
+  await expect(page.getByRole("cell", { name: "docker-host-01", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Pause live", exact: true }).click();
+  failed = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("temporarily unavailable");
+  await expect(page.getByText("Showing the last successful result; data may be stale.")).toBeVisible();
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  failed = false;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Search drops" }).fill("missing-host");
+  await page.getByRole("textbox", { name: "Search drops" }).press("Enter");
+  await expect(page.getByRole("heading", { name: "No matching drops", exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "Search drops" }).press("Escape");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+});
+
 test("calls the runtime-configured backend directly from the browser", async ({ page }) => {
   await page.route("**/config.js", route => route.fulfill({
     contentType: "application/javascript",
