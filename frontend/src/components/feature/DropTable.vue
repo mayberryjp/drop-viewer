@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { protocolName } from "@/services/protocol";
 import { formatDateTime } from "@/services/time";
+import { formatHost } from "@/services/hosts";
 import type { DropEvent, DropPattern, PatternSort, SortDirection } from "@/types/domain";
 
 const props = defineProps<{
@@ -152,11 +153,17 @@ function toggleRow(id: string, checked: boolean): void {
             {{ pattern.sample.action === 'DROP' ? 'DROP' : 'WOULD DROP' }}
           </v-chip>
         </td>
-        <td class="mono">
-          {{ pattern.client_ip ?? 'Unavailable' }}
+        <td
+          class="mono"
+          :title="formatHost(pattern.client_ip, pattern.client_description)"
+        >
+          {{ formatHost(pattern.client_ip, pattern.client_description) }}
         </td>
-        <td class="mono">
-          {{ pattern.server_ip ?? 'Unavailable' }}
+        <td
+          class="mono"
+          :title="formatHost(pattern.server_ip, pattern.server_description)"
+        >
+          {{ formatHost(pattern.server_ip, pattern.server_description) }}
         </td>
         <td class="mono">
           {{ pattern.server_port ?? '-' }}

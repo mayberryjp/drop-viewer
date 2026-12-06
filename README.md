@@ -220,6 +220,21 @@ are made during ingestion or viewer reads. Requests time out after 60 seconds
 per endpoint; redirects are not followed and responses are limited to 16 MiB.
 The GET API requires no authentication in the current Sando contract.
 
+The same startup/one-minute worker also imports `GET /api/localhosts` from
+each configured instance, with independent ETag caching and sync status.
+Only IP addresses (including `ip6_address`) and `local_description` are cached;
+other host metadata is not imported. Patterns and Live drops show
+`local_description (IP address)` inside their existing IP cells and tooltips,
+without additional columns. Unknown or unnamed hosts keep their bare IP.
+Descriptions are applied on reads, so renames/removals update existing history
+without rewriting events or changing policy classification, sorting, or grouping.
+Search continues to use the recorded event fields, not host descriptions.
+If instances disagree about an IP, the first nonempty description in `SANDO_URLS`
+order wins. Failed host imports retain the last successful cache across restarts,
+independently of policy imports; removing an instance removes its cached names.
+The Sando imports page includes host counts, times, and failures within its
+existing columns. Host requests use the same timeout and size limit as policies.
+
 An event is `sando_allowed` when **any** configured instance's rule matches.
 Matching follows Sando's directed service/reply semantics in **both directions**:
 the source and destination IPs and destination service port match the forward

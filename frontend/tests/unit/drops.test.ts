@@ -222,6 +222,14 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
   expect(wrapper.emitted("notes")?.[1]).toEqual([hidden]);
   await wrapper.get(`button[aria-label="Restore pattern ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("restore")?.[0]).toEqual([hidden]);
+  await wrapper.setProps({ items: [{
+    ...pattern, client_description: "IPv6 client", server_ip: "192.0.2.1",
+    server_description: "Destination server",
+  }] });
+  expect(wrapper.findAll("tbody td")[7]?.text()).toBe("IPv6 client (2001:db8::1)");
+  expect(wrapper.findAll("tbody td")[8]?.text()).toBe("Destination server (192.0.2.1)");
+  expect(wrapper.findAll("tbody td")[7]?.attributes("title")).toBe("IPv6 client (2001:db8::1)");
+  expect(wrapper.findAll("thead th")).toHaveLength(15);
 });
 
 it("toggles Sando inclusion independently of manually hidden patterns", async () => {

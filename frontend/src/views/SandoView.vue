@@ -61,7 +61,7 @@ onUnmounted(() => {
       </v-btn>
     </header>
     <p class="text-body-2 muted mb-4">
-      Sando imports run every minute. Unchanged ETags reuse the cached ignore list.
+      Sando policy and localhost imports run every minute. Unchanged ETags reuse cached data.
       This page refreshes status every minute; Refresh does not trigger an import.
     </p>
     <section aria-label="Sando imports">
@@ -146,10 +146,30 @@ onUnmounted(() => {
             </td>
             <td class="mono">
               {{ endpoint.last_sync ? formatDateTime(endpoint.last_sync) : endpoint.cached ? 'Not recorded' : 'Never' }}
+              <div
+                v-if="endpoint.localhosts"
+                class="text-caption"
+              >
+                Hosts: {{ endpoint.localhosts.last_sync ? formatDateTime(endpoint.localhosts.last_sync) : 'Never' }}
+              </div>
             </td>
-            <td>{{ endpoint.entry_count.toLocaleString() }}</td>
+            <td>
+              {{ endpoint.entry_count.toLocaleString() }}
+              <div
+                v-if="endpoint.localhosts"
+                class="text-caption"
+              >
+                Hosts: {{ endpoint.localhosts.entry_count.toLocaleString() }}
+              </div>
+            </td>
             <td class="mono">
               {{ endpoint.last_attempt ? formatDateTime(endpoint.last_attempt) : 'Never' }}
+              <div
+                v-if="endpoint.localhosts"
+                class="text-caption"
+              >
+                Hosts: {{ endpoint.localhosts.last_attempt ? formatDateTime(endpoint.localhosts.last_attempt) : 'Never' }}
+              </div>
             </td>
             <td>
               <div>{{ endpointState(endpoint) }}</div>
@@ -159,6 +179,17 @@ onUnmounted(() => {
               >
                 {{ endpoint.error }}
               </div>
+              <template v-if="endpoint.localhosts">
+                <div class="text-caption">
+                  Hosts: {{ endpointState(endpoint.localhosts) }}
+                </div>
+                <div
+                  v-if="endpoint.localhosts.error"
+                  class="text-caption text-error"
+                >
+                  {{ endpoint.localhosts.error }}
+                </div>
+              </template>
             </td>
           </tr>
         </tbody>
@@ -182,7 +213,7 @@ onUnmounted(() => {
         class="px-4 py-3 text-caption muted"
       >
         Updated {{ formatDateTime(result.server_time) }} (API local).
-        Last sync includes successful unchanged-list (304) checks.
+        Last sync includes successful unchanged-data (304) checks.
       </footer>
     </section>
   </div>

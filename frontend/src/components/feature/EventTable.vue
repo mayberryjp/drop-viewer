@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { protocolName } from "@/services/protocol";
 import { formatDateTime } from "@/services/time";
+import { formatHost } from "@/services/hosts";
 import type { DropEvent } from "@/types/domain";
 
 defineProps<{ items: DropEvent[] }>();
@@ -65,15 +66,15 @@ const columns = [
         </td>
         <td
           class="mono"
-          :title="event.source.ip ?? 'Unavailable'"
+          :title="formatHost(event.source.ip, event.source.local_description)"
         >
-          {{ event.source.ip ?? 'Unavailable' }}
+          {{ formatHost(event.source.ip, event.source.local_description) }}
         </td>
         <td
           class="mono"
-          :title="event.destination.ip ?? 'Unavailable'"
+          :title="formatHost(event.destination.ip, event.destination.local_description)"
         >
-          {{ event.destination.ip ?? 'Unavailable' }}
+          {{ formatHost(event.destination.ip, event.destination.local_description) }}
         </td>
         <td
           class="mono"

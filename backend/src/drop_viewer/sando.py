@@ -14,7 +14,7 @@ from sqlalchemy import Engine, bindparam, delete, func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from drop_viewer.db import arrival_time, drops, sando_snapshots, sando_status
+from drop_viewer.db import arrival_time, drops, sando_localhosts, sando_snapshots, sando_status
 from drop_viewer.schemas import DropEvent
 
 logger = logging.getLogger(__name__)
@@ -66,10 +66,31 @@ class IgnoreRule(BaseModel):
 RULES = TypeAdapter(list[IgnoreRule])
 
 
+class LocalHost(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+    ip_address: str | None = None
+    ip6_address: str | None = None
+    local_description: str | None = None
+
+    @field_validator("ip_address", "ip6_address")
+    @classmethod
+    def validate_address(cls, value: str | None) -> str | None:
+        return str(ip_address(value)) if value else None
+
+
+HOSTS = TypeAdapter(list[LocalHost])
+
+
 @dataclass(frozen=True)
 class Snapshot:
     etag: str | None
     rules: tuple[IgnoreRule, ...]
+
+
+@dataclass(frozen=True)
+class HostSnapshot:
+    etag: str | None
+    hosts: tuple[LocalHost, ...]
 
 
 @dataclass(frozen=True)
@@ -104,26 +125,44 @@ class Matcher:
         return False
 
 
-def fetch_snapshot(url: str, previous: Snapshot | None) -> Snapshot:
+def _fetch_json(url: str, path: str, etag: str | None) -> tuple[str | None, bytes | None]:
     parsed = urlsplit(url)
     connection_class = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
     connection = connection_class(parsed.hostname or "", port=parsed.port, timeout=60)
     headers = {"Accept": "application/json"}
-    if previous is not None and previous.etag is not None:
-        headers["If-None-Match"] = previous.etag
+    if etag is not None:
+        headers["If-None-Match"] = etag
     try:
-        connection.request("GET", "/api/ignorelist", headers=headers)
+        connection.request("GET", path, headers=headers)
         response = connection.getresponse()
-        if response.status == 304 and previous is not None:
-            return previous
+        if response.status == 304 and etag is not None:
+            return etag, None
         if response.status != 200:
             raise ValueError(f"Sando returned HTTP {response.status}")
         body = response.read(MAX_RESPONSE_BYTES + 1)
         if len(body) > MAX_RESPONSE_BYTES:
-            raise ValueError("Sando ignore list exceeds response size limit")
-        return Snapshot(response.getheader("ETag"), tuple(RULES.validate_json(body)))
+            raise ValueError(f"Sando {path} exceeds response size limit")
+        return response.getheader("ETag"), body
     finally:
         connection.close()
+
+
+def fetch_snapshot(url: str, previous: Snapshot | None) -> Snapshot:
+    etag, body = _fetch_json(url, "/api/ignorelist", previous.etag if previous else None)
+    if body is None and previous is not None:
+        return previous
+    if body is None:
+        raise ValueError("Sando returned 304 without a cached ignore list")
+    return Snapshot(etag, tuple(RULES.validate_json(body)))
+
+
+def fetch_hosts(url: str, previous: HostSnapshot | None) -> HostSnapshot:
+    etag, body = _fetch_json(url, "/api/localhosts", previous.etag if previous else None)
+    if body is None and previous is not None:
+        return previous
+    if body is None:
+        raise ValueError("Sando returned 304 without cached hosts")
+    return HostSnapshot(etag, tuple(HOSTS.validate_json(body)))
 
 
 class SandoSync:
@@ -150,6 +189,22 @@ class SandoSync:
                 )
                 for row in connection.execute(select(sando_status))
             }
+            host_rows = connection.execute(select(sando_localhosts)).all()
+            self.host_snapshots = {
+                row.url: HostSnapshot(row.etag, tuple(HOSTS.validate_python(row.hosts)))
+                for row in host_rows
+                if row.url in self.urls and row.hosts is not None
+            }
+            stored_host_status = {
+                row.url: EndpointStatus(
+                    row.url, row.last_attempt, row.last_sync, row.entry_count, row.error,
+                )
+                for row in host_rows
+            }
+        self.host_statuses = {
+            url: stored_host_status.get(url, EndpointStatus(url)) for url in self.urls
+        }
+        self.descriptions = self._descriptions(self.host_snapshots)
         self.statuses = {
             url: stored_status.get(
                 url, EndpointStatus(
@@ -166,6 +221,38 @@ class SandoSync:
     @staticmethod
     def _matcher(snapshots: dict[str, Snapshot]) -> Matcher:
         return Matcher(rule for snapshot in snapshots.values() for rule in snapshot.rules)
+
+    def _descriptions(self, snapshots: dict[str, HostSnapshot]) -> dict[str, str]:
+        descriptions: dict[str, str] = {}
+        # Configured URL order determines precedence when instances disagree.
+        for url in self.urls:
+            snapshot = snapshots.get(url)
+            if snapshot is None:
+                continue
+            for host in snapshot.hosts:
+                if host.local_description and host.local_description.strip():
+                    for address in (host.ip_address, host.ip6_address):
+                        if address:
+                            descriptions.setdefault(address, host.local_description.strip())
+        return descriptions
+
+    def enrich(self, result: dict[str, Any], *, aggregate: bool) -> dict[str, Any]:
+        with self.lock:
+            descriptions = self.descriptions
+
+        def description(address: str | None) -> str | None:
+            return descriptions.get(str(ip_address(address))) if address else None
+
+        for item in result["items"]:
+            event = item["sample"] if aggregate else item
+            for endpoint in ("source", "destination"):
+                name = description(event[endpoint]["ip"])
+                if name is not None:
+                    event[endpoint] = {**event[endpoint], "local_description": name}
+            if aggregate:
+                item["client_description"] = description(item["client_ip"])
+                item["server_description"] = description(item["server_ip"])
+        return result
 
     def refresh(self) -> None:
         with self.refresh_lock:
@@ -184,7 +271,13 @@ class SandoSync:
             return {
                 "status": "ok",
                 "items": [
-                    {**asdict(self.statuses[url]), "cached": url in self.snapshots}
+                    {
+                        **asdict(self.statuses[url]), "cached": url in self.snapshots,
+                        "localhosts": {
+                            **asdict(self.host_statuses[url]),
+                            "cached": url in self.host_snapshots,
+                        },
+                    }
                     for url in self.urls
                 ],
                 "refresh_interval_seconds": REFRESH_INTERVAL_SECONDS,
@@ -196,6 +289,8 @@ class SandoSync:
     def _refresh(self) -> None:
         snapshots = dict(self.snapshots)
         statuses = dict(self.statuses)
+        host_snapshots = dict(self.host_snapshots)
+        host_statuses = dict(self.host_statuses)
         for url in self.urls:
             attempted = arrival_time()
             try:
@@ -212,6 +307,21 @@ class SandoSync:
                     "(cached=%s); retrying in one minute",
                     url, url in snapshots,
                 )
+            host_attempted = arrival_time()
+            try:
+                host_snapshots[url] = fetch_hosts(url, host_snapshots.get(url))
+                host_statuses[url] = EndpointStatus(
+                    url, host_attempted, arrival_time(), len(host_snapshots[url].hosts),
+                )
+            except (OSError, HTTPException, ValueError) as exc:
+                host_statuses[url] = replace(
+                    host_statuses[url], last_attempt=host_attempted, error=str(exc),
+                )
+                logger.exception(
+                    "Sando localhost refresh failed url=%s; retaining last successful hosts "
+                    "(cached=%s); retrying in one minute",
+                    url, url in host_snapshots,
+                )
         matcher = self._matcher(snapshots)
         with self.lock:
             reclassify = not self.initialized or matcher.keys != self.matcher.keys
@@ -222,6 +332,27 @@ class SandoSync:
                 connection.execute(
                     delete(sando_status).where(sando_status.c.url.not_in(self.urls)),
                 )
+                connection.execute(
+                    delete(sando_localhosts).where(sando_localhosts.c.url.not_in(self.urls)),
+                )
+                for url, status in host_statuses.items():
+                    snapshot = host_snapshots.get(url)
+                    values = {
+                        **asdict(status),
+                        "etag": snapshot.etag if snapshot else None,
+                        "hosts": [host.model_dump() for host in snapshot.hosts]
+                        if snapshot else None,
+                    }
+                    updates = {key: value for key, value in values.items() if key != "url"}
+                    if snapshot == self.host_snapshots.get(url):
+                        updates.pop("etag")
+                        updates.pop("hosts")
+                    connection.execute(
+                        insert(sando_localhosts).values(**values).on_conflict_do_update(
+                            index_elements=["url"],
+                            set_=updates,
+                        ),
+                    )
                 for url, snapshot in snapshots.items():
                     if snapshot == self.snapshots.get(url):
                         continue
@@ -246,6 +377,9 @@ class SandoSync:
             self.snapshots = snapshots
             self.matcher = matcher
             self.statuses = statuses
+            self.host_snapshots = host_snapshots
+            self.host_statuses = host_statuses
+            self.descriptions = self._descriptions(host_snapshots)
             self.reclassifying = reclassify
             self.initialized = not reclassify
             self.reclassification_error = None

@@ -5,6 +5,7 @@ export type Reason = "default-deny" | "rule-deny" | "malformed" | "unsupported-o
 export interface Endpoint {
   ip: string | null;
   port: number | null;
+  local_description?: string | null;
 }
 
 export interface DropEvent {
@@ -53,6 +54,8 @@ export interface DropPattern {
   notes: string;
   client_ip: string | null;
   server_ip: string | null;
+  client_description?: string | null;
+  server_description?: string | null;
   server_port: number | null;
   count: number;
   first_seen: string;
@@ -75,6 +78,7 @@ export interface SandoEndpointStatus {
   entry_count: number;
   error: string | null;
   cached: boolean;
+  localhosts?: SandoEndpointStatus;
 }
 
 export interface SandoStatusResponse {

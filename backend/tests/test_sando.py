@@ -18,12 +18,161 @@ from alembic import command
 from drop_viewer import repository, sando
 from drop_viewer.api.app import create_app
 from drop_viewer.config import Settings
-from drop_viewer.db import drops, migrate, pattern_notes, sando_snapshots, sando_status
-from drop_viewer.sando import IgnoreRule, Matcher, SandoSync, Snapshot
+from drop_viewer.db import (
+    drops,
+    migrate,
+    pattern_notes,
+    sando_localhosts,
+    sando_snapshots,
+    sando_status,
+)
+from drop_viewer.sando import (
+    HostSnapshot,
+    IgnoreRule,
+    LocalHost,
+    Matcher,
+    SandoSync,
+    Snapshot,
+    fetch_hosts,
+)
 from drop_viewer.schemas import DropBatch, DropEvent
 
 URL = "http://sando.test:8044"
 OTHER_URL = "https://other-sando.test"
+
+
+@pytest.fixture(autouse=True)
+def mock_host_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sando, "fetch_hosts", Mock(return_value=HostSnapshot(None, ())))
+
+
+def test_hosts_enrich_existing_history_and_sync_independently_of_policies(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    ipv6_event = {
+        **event, "event_id": str(uuid4()), "ip_version": 6,
+        "source": {"ip": "2001:0db8::2", "port": 42000},
+        "destination": {"ip": "2001:db8::10", "port": 443},
+    }
+    save(engine, ipv6_event)
+    first = HostSnapshot('"hosts1"', (
+        LocalHost(ip_address="10.0.0.2", ip6_address="2001:db8::2",
+                  local_description=" Client "),
+        LocalHost(ip_address="203.0.113.10", local_description="Server"),
+        LocalHost(local_description="MAC-only host"),
+    ))
+    other = HostSnapshot('"hosts2"', (
+        LocalHost(ip_address="10.0.0.2", local_description="Other client"),
+        LocalHost(ip_address="2001:db8::10", local_description="IPv6 server"),
+    ))
+    hosts = Mock(side_effect=[first, other])
+    policies = Mock(return_value=Snapshot('"policy"', ()))
+    monkeypatch.setattr(sando, "fetch_hosts", hosts)
+    monkeypatch.setattr(sando, "fetch_snapshot", policies)
+    sync = SandoSync(engine, f"{URL},{OTHER_URL}")
+    sync.refresh()
+    client = TestApp(create_app(Settings(ingest_token=TOKEN), engine, sync))
+    events = client.get("/v1/firewall/drops").json["items"]
+    original = next(item for item in events if item["event_id"] == event["event_id"])
+    assert original["source"] == {**event["source"], "local_description": "Client"}
+    assert original["destination"]["local_description"] == "Server"
+    ipv6 = next(item for item in events if item["event_id"] == ipv6_event["event_id"])
+    assert ipv6["source"]["local_description"] == "Client"
+    assert ipv6["source"]["ip"] == "2001:0db8::2"
+    assert ipv6["destination"]["local_description"] == "IPv6 server"
+    patterns = client.get("/v1/firewall/drop-patterns").json["items"]
+    pattern = next(item for item in patterns if item["client_ip"] == "10.0.0.2")
+    assert pattern["client_description"] == "Client"
+    assert pattern["server_description"] == "Server"
+    assert hosts.call_count == 2  # Viewer reads do not fetch hosts.
+
+    restarted = SandoSync(engine, f"{URL},{OTHER_URL}")
+    assert restarted.descriptions == sync.descriptions
+    hosts.side_effect = [OSError("hosts offline"), HostSnapshot('"hosts3"', ())]
+    policies.side_effect = [Snapshot('"policy2"', (rule(),)), OSError("policy offline")]
+    restarted.refresh()
+    assert restarted.descriptions["10.0.0.2"] == "Client"
+    assert "2001:db8::10" not in restarted.descriptions
+    assert restarted.matcher.matches(DropEvent.model_validate(event))
+    status = restarted.status()["items"]
+    assert status[0]["error"] is None
+    assert status[0]["localhosts"]["error"] == "hosts offline"
+    assert status[0]["localhosts"]["cached"] is True
+    assert status[1]["error"] == "policy offline"
+    assert status[1]["localhosts"]["error"] is None
+    assert status[1]["localhosts"]["entry_count"] == 0
+    assert hosts.call_args_list[-2].args == (URL, first)
+
+    renamed = HostSnapshot('"hosts4"', (
+        LocalHost(ip_address="10.0.0.2", local_description="Renamed client"),
+    ))
+    hosts.side_effect = [renamed, HostSnapshot('"hosts3"', ())]
+    policies.side_effect = None
+    policies.return_value = Snapshot('"policy2"', (rule(),))
+    reclassify = Mock(wraps=restarted._reclassify)
+    monkeypatch.setattr(restarted, "_reclassify", reclassify)
+    restarted.refresh()
+    reclassify.assert_not_called()
+    result = restarted.enrich(repository.list_drops(
+        engine, aggregate=True, include_sando_allowed=True,
+    ), aggregate=True)
+    pattern = next(item for item in result["items"] if item["client_ip"] == "10.0.0.2")
+    assert pattern["client_description"] == "Renamed client"
+    assert pattern["server_description"] is None
+    with engine.connect() as connection:
+        payload = connection.execute(
+            select(drops.c.payload).where(drops.c.event_id == event["event_id"]),
+        ).scalar_one()
+        assert payload == event
+    disabled = SandoSync(engine, "")
+    disabled.refresh()
+    assert disabled.descriptions == {}
+    with engine.connect() as connection:
+        assert connection.execute(select(sando_localhosts)).all() == []
+
+
+def test_host_fetch_validates_contract_and_uses_independent_conditional_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = Mock(status=200)
+    response.read.return_value = json.dumps([
+        {"ip_address": "10.0.0.2", "local_description": "Client", "mac_address": "ignored"},
+        {"ip_address": None, "ip6_address": "", "local_description": None},
+    ]).encode()
+    response.getheader.return_value = '"hosts1"'
+    connection = Mock()
+    connection.getresponse.return_value = response
+    monkeypatch.setattr(sando, "HTTPConnection", Mock(return_value=connection))
+    snapshot = fetch_hosts(URL, None)
+    assert snapshot.hosts[0].model_dump() == {
+        "ip_address": "10.0.0.2", "ip6_address": None, "local_description": "Client",
+    }
+    connection.request.assert_called_with(
+        "GET", "/api/localhosts", headers={"Accept": "application/json"},
+    )
+    response.status = 304
+    response.read.reset_mock()
+    assert fetch_hosts(URL, snapshot) is snapshot
+    response.read.assert_not_called()
+    connection.request.assert_called_with(
+        "GET", "/api/localhosts",
+        headers={"Accept": "application/json", "If-None-Match": '"hosts1"'},
+    )
+    response.status = 200
+    for body in (b'{"error":"not a list"}', b'[{"ip_address":"invalid"}]'):
+        response.read.return_value = body
+        with pytest.raises(ValidationError):
+            fetch_hosts(URL, snapshot)
+    response.status = 503
+    with pytest.raises(ValueError, match="HTTP 503"):
+        fetch_hosts(URL, snapshot)
+    response.status = 200
+    monkeypatch.setattr(sando, "MAX_RESPONSE_BYTES", 5)
+    response.read.return_value = b"123456"
+    with pytest.raises(ValueError, match="size limit"):
+        fetch_hosts(URL, snapshot)
+    connection.close.assert_called()
 
 
 def rule(**overrides: Any) -> IgnoreRule:
@@ -411,10 +560,18 @@ def test_status_lists_all_endpoints_and_persists_success_and_failure(
     assert status["items"][0] == {
         "url": URL, "last_attempt": clock.return_value, "last_sync": clock.return_value,
         "entry_count": 2, "error": None, "cached": True,
+        "localhosts": {
+            "url": URL, "last_attempt": clock.return_value, "last_sync": clock.return_value,
+            "entry_count": 0, "error": None, "cached": True,
+        },
     }
     assert status["items"][1] == {
         "url": OTHER_URL, "last_attempt": clock.return_value, "last_sync": None,
         "entry_count": 0, "error": "offline", "cached": False,
+        "localhosts": {
+            "url": OTHER_URL, "last_attempt": clock.return_value, "last_sync": clock.return_value,
+            "entry_count": 0, "error": None, "cached": True,
+        },
     }
     restarted = SandoSync(engine, f"{URL},{OTHER_URL}")
     assert restarted.status()["items"] == status["items"]

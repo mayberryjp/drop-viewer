@@ -30,6 +30,32 @@ beforeEach(() => {
   list.mockReset();
 });
 
+it("shows Sando descriptions and IPs in existing endpoint cells and tooltips", async () => {
+  const wrapper = mount(EventTable, {
+    props: { items: [{
+      ...event,
+      source: { ...event.source, local_description: "IPv6 client" },
+      destination: { ip: "192.0.2.1", port: 443, local_description: "Server" },
+    }] },
+    global: {
+      stubs: {
+        VTable: { template: "<table><slot /></table>" },
+        VChip: { template: "<span><slot /></span>" },
+        VBtn: { template: "<button><slot /></button>" },
+      },
+    },
+  });
+  expect(wrapper.findAll("tbody td")[5]?.text()).toBe("IPv6 client (2001:db8::1)");
+  expect(wrapper.findAll("tbody td")[6]?.text()).toBe("Server (192.0.2.1)");
+  expect(wrapper.findAll("tbody td")[6]?.attributes("title")).toBe("Server (192.0.2.1)");
+  expect(wrapper.findAll("thead th")).toHaveLength(15);
+  await wrapper.setProps({ items: [{
+    ...event, source: { ...event.source, local_description: " " },
+  }] });
+  expect(wrapper.findAll("tbody td")[5]?.text()).toBe("2001:db8::1");
+  expect(wrapper.findAll("tbody td")[6]?.text()).toBe("Unavailable");
+});
+
 it("preserves repeated drops and API arrival order, replacing the snapshot on refresh", async () => {
   list.mockResolvedValue(result);
   const store = useEventsStore();

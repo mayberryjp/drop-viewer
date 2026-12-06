@@ -143,7 +143,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine, sando: Sand
                 raise ValueError("since must not be later than until")
         except ValueError as exc:
             raise fail(400, "invalid_filter", "Invalid time range", str(exc)) from exc
-        return repository.list_drops(
+        result = repository.list_drops(
             engine,
             limit=integer("limit", 1, 1000),
             offset=integer("offset", 0) or 0,
@@ -161,6 +161,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine, sando: Sand
             include_hidden=choice("include_hidden", ("true", "false")) == "true",
             include_sando_allowed=choice("include_sando_allowed", ("true", "false")) == "true",
         )
+        return sando.enrich(result, aggregate=aggregate)
 
     def get_patterns() -> dict[str, Any]:
         return get_drops(aggregate=True)

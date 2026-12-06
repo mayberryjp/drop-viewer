@@ -91,3 +91,28 @@ test("shows history reclassification progress and failures separately from endpo
   await expect(page.getByRole("alert")).toContainText("Historical drop classification failed");
   await expect(page.getByRole("alert")).toContainText("history will retry");
 });
+
+test("shows independent localhost import status without adding columns", async ({ page }) => {
+  await page.route("**/v1/sando/status", route => route.fulfill({
+    json: {
+      ...status,
+      items: [{
+        ...status.items[0],
+        localhosts: {
+          url: status.items[0]!.url,
+          last_sync: "2026-12-06T09:59:00+09:00",
+          last_attempt: "2026-12-06T10:01:00+09:00",
+          entry_count: 42, cached: true, error: "Hosts HTTP 503",
+        },
+      }],
+    },
+  }));
+  await page.goto("/sando");
+  await expect(page.locator("thead th")).toHaveCount(5);
+  const row = page.locator("tbody tr");
+  await expect(row.locator("td").nth(1)).toContainText("Hosts: 2026-12-06 09:59:00");
+  await expect(row.locator("td").nth(2)).toContainText("Hosts: 42");
+  await expect(row.locator("td").nth(3)).toContainText("Hosts: 2026-12-06 10:01:00");
+  await expect(row).toContainText("Hosts: Failed (using cached list)");
+  await expect(row).toContainText("Hosts HTTP 503");
+});

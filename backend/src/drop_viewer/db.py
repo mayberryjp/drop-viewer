@@ -120,6 +120,18 @@ sando_status = Table(
     Column("error", Text),
 )
 
+sando_localhosts = Table(
+    "drop_viewer_sando_localhosts",
+    metadata,
+    Column("url", String, primary_key=True),
+    Column("etag", String),
+    Column("hosts", JSON),
+    Column("last_attempt", String),
+    Column("last_sync", String),
+    Column("entry_count", Integer, nullable=False, server_default="0"),
+    Column("error", Text),
+)
+
 
 def create_database(url: str) -> Engine:
     engine = create_engine(
