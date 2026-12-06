@@ -62,6 +62,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine, sando: Sand
         with sando.lock:
             repository.save_batch(
                 engine, batch, request.environ["drop_viewer.received_at"], sando.matcher.matches,
+                sando.management_matches,
             )
         response.status = 204
         return ""

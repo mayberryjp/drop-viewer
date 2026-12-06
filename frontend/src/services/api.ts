@@ -8,7 +8,7 @@ declare global {
 
 export const api = axios.create({
   baseURL: `${window.DROP_VIEWER_BACKEND_URL.replace(/\/$/, "")}/v1`,
-  timeout: 15000,
+  timeout: 60000,
   headers: { Accept: "application/json" },
 });
 

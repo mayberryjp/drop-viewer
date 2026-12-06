@@ -41,6 +41,7 @@ drops = Table(
     Column("rule_id", String, nullable=False),
     Column("protocol", Integer),
     Column("sando_allowed", Boolean, nullable=False, server_default="0"),
+    Column("management_closing", Boolean, nullable=False, server_default="0"),
     Column("payload", JSON, nullable=False),
     Column("client_ip", String, Computed(
         "CASE WHEN json_extract(payload, '$.source.port')"
@@ -69,9 +70,10 @@ Index("ix_drop_viewer_action_id", drops.c.action, drops.c.id)
 Index(
     "ix_drop_viewer_pattern", drops.c.client_ip, drops.c.server_ip, drops.c.server_port,
     drops.c.timestamp_key, drops.c.action, drops.c.hostname,
+    drops.c.management_closing,
 )
 Index(
-    "ix_drop_viewer_sando_pattern", drops.c.sando_allowed,
+    "ix_drop_viewer_sando_pattern", drops.c.sando_allowed, drops.c.management_closing,
     drops.c.client_ip, drops.c.server_ip, drops.c.server_port,
     drops.c.timestamp_key, drops.c.action, drops.c.hostname,
 )

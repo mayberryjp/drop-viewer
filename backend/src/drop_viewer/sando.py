@@ -107,7 +107,7 @@ class Matcher:
 def fetch_snapshot(url: str, previous: Snapshot | None) -> Snapshot:
     parsed = urlsplit(url)
     connection_class = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
-    connection = connection_class(parsed.hostname or "", port=parsed.port, timeout=10)
+    connection = connection_class(parsed.hostname or "", port=parsed.port, timeout=60)
     headers = {"Accept": "application/json"}
     if previous is not None and previous.etag is not None:
         headers["If-None-Match"] = previous.etag
@@ -127,9 +127,15 @@ def fetch_snapshot(url: str, previous: Snapshot | None) -> Snapshot:
 
 
 class SandoSync:
-    def __init__(self, engine: Engine, urls: str) -> None:
+    def __init__(
+        self, engine: Engine, urls: str, trusted_management_hosts: str = "",
+    ) -> None:
         self.engine = engine
         self.urls = tuple(urls.split(",")) if urls else ()
+        self.management_hosts = (
+            frozenset(trusted_management_hosts.split(","))
+            if trusted_management_hosts else frozenset()
+        )
         self.lock = RLock()
         self.refresh_lock = Lock()
         with engine.connect() as connection:
@@ -164,6 +170,14 @@ class SandoSync:
     def refresh(self) -> None:
         with self.refresh_lock:
             self._refresh()
+
+    def management_matches(self, event: DropEvent) -> bool:
+        return (
+            event.protocol == 6
+            and ("FIN" in event.tcp_flags or "RST" in event.tcp_flags)
+            and event.destination.ip is not None
+            and str(ip_address(event.destination.ip)) in self.management_hosts
+        )
 
     def status(self) -> dict[str, Any]:
         with self.lock:
@@ -261,7 +275,10 @@ class SandoSync:
         while last_id < high_water:
             with self.engine.connect() as connection:
                 rows = connection.execute(
-                    select(drops.c.id, drops.c.payload, drops.c.sando_allowed)
+                    select(
+                        drops.c.id, drops.c.payload, drops.c.sando_allowed,
+                        drops.c.management_closing,
+                    )
                     .where(drops.c.id > last_id, drops.c.id <= high_water)
                     .order_by(drops.c.id).limit(HISTORY_BATCH_SIZE),
                 ).all()
@@ -269,14 +286,22 @@ class SandoSync:
                 break
             updates = []
             for row in rows:
-                allowed = matcher.matches(DropEvent.model_validate(row.payload))
-                if allowed != row.sando_allowed:
-                    updates.append({"row_id": row.id, "allowed": allowed})
+                event = DropEvent.model_validate(row.payload)
+                allowed = matcher.matches(event)
+                management_closing = self.management_matches(event)
+                if allowed != row.sando_allowed or management_closing != row.management_closing:
+                    updates.append({
+                        "row_id": row.id, "allowed": allowed,
+                        "management_closing": management_closing,
+                    })
             if updates:
                 with self.engine.begin() as connection:
                     connection.execute(
                         update(drops).where(drops.c.id == bindparam("row_id"))
-                        .values(sando_allowed=bindparam("allowed")),
+                        .values(
+                            sando_allowed=bindparam("allowed"),
+                            management_closing=bindparam("management_closing"),
+                        ),
                         updates,
                     )
                 changed += len(updates)

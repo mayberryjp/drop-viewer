@@ -68,6 +68,7 @@ def set_patterns_hidden(engine: Engine, sample_event_ids: list[str], hidden: boo
 def save_batch(
     engine: Engine, batch: DropBatch, received_at: str,
     sando_matches: Callable[[DropEvent], bool] | None = None,
+    management_matches: Callable[[DropEvent], bool] | None = None,
 ) -> None:
     received_at_key = arrival_time_key(received_at)
     with engine.begin() as connection:
@@ -90,6 +91,9 @@ def save_batch(
                     rule_id=event.rule_id,
                     protocol=event.protocol,
                     sando_allowed=sando_matches(event) if sando_matches is not None else False,
+                    management_closing=(
+                        management_matches(event) if management_matches is not None else False
+                    ),
                     payload=payload,
                 )
                 .on_conflict_do_nothing(index_elements=["event_id"])
@@ -144,6 +148,8 @@ def list_drops(
         clauses.append(~hidden)
     if not include_sando_allowed:
         clauses.append(drops.c.sando_allowed.is_(False))
+    if aggregate:
+        clauses.append(drops.c.management_closing.is_(False))
     for column, value in (
         (drops.c.action, action),
         (drops.c.direction, direction),

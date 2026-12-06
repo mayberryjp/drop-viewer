@@ -260,7 +260,10 @@ def test_pattern_queries_use_indexes_for_grouping_and_hidden_lookups(
             assert "SEARCH drop_viewer_hidden_patterns USING COVERING INDEX" in plan
             assert "SCAN drop_viewer_hidden_patterns" not in plan
             if "GROUP BY" in statement:
-                assert "USING INDEX ix_drop_viewer_sando_pattern (sando_allowed=?)" in plan
+                assert (
+                    "USING INDEX ix_drop_viewer_sando_pattern "
+                    "(sando_allowed=? AND management_closing=?)"
+                ) in plan
                 assert "USE TEMP B-TREE FOR GROUP BY" not in plan
             elif "ORDER BY" in statement:
                 assert "USING INDEX ix_drop_viewer_sando_id (sando_allowed=?)" in plan

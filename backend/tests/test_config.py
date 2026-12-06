@@ -50,3 +50,21 @@ def test_sando_urls_accept_multiple_origins_and_normalize() -> None:
 def test_sando_urls_reject_invalid_origins(urls: str) -> None:
     with pytest.raises(ValidationError):
         Settings(ingest_token="test", sando_urls=urls)
+
+
+def test_management_hosts_accept_multiple_ips_and_normalize() -> None:
+    settings = Settings(
+        ingest_token="test",
+        trusted_management_hosts=" 192.168.5.12,192.168.5.7,2001:0db8::1,2001:db8::1 ",
+    )
+    assert settings.trusted_management_hosts == "192.168.5.12,192.168.5.7,2001:db8::1"
+    assert Settings(ingest_token="test").trusted_management_hosts == ""
+
+
+@pytest.mark.parametrize("hosts", [
+    "management.example.test", "192.168.5.0/24", "invalid", "192.168.5.12,",
+    "192.168.5.12,,192.168.5.7", "fe80::1%eth0",
+])
+def test_management_hosts_reject_invalid_entries(hosts: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(ingest_token="test", trusted_management_hosts=hosts)

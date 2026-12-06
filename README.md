@@ -2,6 +2,9 @@
 
 A small firewall drop receiver with pattern and live-event dashboards.
 
+Frontend API requests have a 60-second timeout. Batch-size and request-body
+limits are unchanged; deployment proxies may impose their own shorter timeouts.
+
 - **Backend:** Python 3.12+, Bottle, Waitress, Pydantic, SQLAlchemy and Alembic.
 - **Storage:** file-backed SQLite, WAL mode, atomic batches, unique event IDs.
 - **Frontend:** Vue 3, TypeScript, Vite, Vuetify, Pinia and Vue Router.
@@ -149,9 +152,11 @@ namespace if needed. No separate backend CI workflow is included, per the standa
 | `MAX_BODY_BYTES` | `2097152` | API request-body limit; add to backend Compose environment to override. |
 | `LOG_LEVEL` | `INFO` | API default; add to backend Compose environment if needed. |
 | `SANDO_URLS` | Empty (disabled) | Comma-separated HTTP(S) Sando origins reachable from the backend, without paths, credentials, query strings, or fragments. |
+| `TRUSTED_MANAGEMENT_HOSTS` | Empty (disabled) | Comma-separated IPv4/IPv6 addresses. Excludes TCP FIN/RST packets to these destinations from Patterns only. |
 | `BACKEND_URL` | Required | HTTP(S) API origin reachable from the browser, with no path or trailing slash. Served as public runtime configuration; never include credentials. |
 
-`TZ`, `INGEST_TOKEN`, `API_PORT`, `WEB_PORT`, `BACKEND_URL`, and `SANDO_URLS` support shell overrides.
+`TZ`, `INGEST_TOKEN`, `API_PORT`, `WEB_PORT`, `BACKEND_URL`, `SANDO_URLS`, and
+`TRUSTED_MANAGEMENT_HOSTS` support shell overrides.
 Change the remaining values in the relevant Compose file; add API overrides only
 when needed. Recreate containers after changes.
 The frontend contains no tokens, credentials or hardcoded production hostnames.
@@ -162,6 +167,40 @@ change the API binding to a specific private interface, restrict it with firewal
 rules, and use an HTTPS reverse proxy. Do not expose either port publicly without
 adding viewer access control. CORS allows all origins per the supplied standards;
 it is not an access-control mechanism.
+
+## Trusted management closing traffic
+
+Configure the trusted management destination IPs in the backend environment:
+
+```powershell
+$env:TRUSTED_MANAGEMENT_HOSTS = "192.168.5.12,192.168.5.7"; docker compose -f docker-compose.backend.yml up -d;
+```
+
+Append additional hosts to this comma-separated list. Values must be individual
+IPv4 or IPv6 addresses, not hostnames, CIDRs, or wildcards. Equivalent IPv6
+representations are normalized for matching.
+
+Only **TCP packets containing FIN or RST** whose **actual packet destination**
+is trusted are excluded from Patterns. This does not use the inferred server
+IP or require a particular direction or port. ACK-only and SYN packets remain
+visible, as do closing packets whose trusted host is only the source.
+This is a packet-flag filter, not connection-state tracking.
+
+Excluded events remain stored and available in **Live drops** under its existing
+filters. Nothing is deleted, and `sando_allowed` is not changed by management
+trust. Exclusion happens before grouping, counts, pagination, and first/last seen
+calculations. A mixed pattern remains visible for its non-closing events.
+**Show hidden** and **Show Sando allowed** do not override this separate filter.
+
+The backend migration adds a separate internal `management_closing` flag and
+updates the pattern indexes so filtering does not require parsing every event's
+JSON on each viewer request. New events are classified at ingestion. The existing
+bounded history worker reclassifies stored events at startup using the configured
+host list; it also maintains both classifications when Sando rules change.
+Changing or clearing the host list takes effect after recreating the backend.
+Clearing it restores previously excluded events to Patterns, subject to normal
+Sando and manually hidden filters. Notes, visibility settings, original payloads,
+event IDs, and arrival timestamps are preserved.
 
 ## Sando awareness
 
@@ -177,7 +216,7 @@ does not download the list, rewrite cached rules, or rescan event history.
 Even a changed ETag does not trigger history scanning when the effective rules
 are unchanged. Viewer polling stays at two seconds for Live drops and one minute
 for Patterns. No Sando requests
-are made during ingestion or viewer reads. Requests time out after ten seconds
+are made during ingestion or viewer reads. Requests time out after 60 seconds
 per endpoint; redirects are not followed and responses are limited to 16 MiB.
 The GET API requires no authentication in the current Sando contract.
 

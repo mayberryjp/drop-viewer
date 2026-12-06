@@ -1,3 +1,4 @@
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
@@ -18,6 +19,22 @@ class Settings(BaseSettings):
     )
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
     sando_urls: str = Field(default="", validation_alias="SANDO_URLS")
+    trusted_management_hosts: str = Field(default="", validation_alias="TRUSTED_MANAGEMENT_HOSTS")
+
+    @field_validator("trusted_management_hosts")
+    @classmethod
+    def validate_management_hosts(cls, value: str) -> str:
+        if not value.strip():
+            return ""
+        hosts = []
+        for item in value.split(","):
+            host = item.strip()
+            if not host or "%" in host:
+                raise ValueError("TRUSTED_MANAGEMENT_HOSTS must be comma-separated IP addresses")
+            normalized = str(ip_address(host))
+            if normalized not in hosts:
+                hosts.append(normalized)
+        return ",".join(hosts)
 
     @field_validator("sando_urls")
     @classmethod

@@ -20,7 +20,7 @@ def main() -> None:
     engine = create_database(settings.database_url)
     try:
         migrate(engine)
-        sando = SandoSync(engine, settings.sando_urls)
+        sando = SandoSync(engine, settings.sando_urls, settings.trusted_management_hosts)
         with retention_worker(engine), sando_worker(sando):
             app = create_app(settings, engine, sando)
             serve(

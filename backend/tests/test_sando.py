@@ -18,7 +18,7 @@ from alembic import command
 from drop_viewer import repository, sando
 from drop_viewer.api.app import create_app
 from drop_viewer.config import Settings
-from drop_viewer.db import drops, migrate, sando_snapshots, sando_status
+from drop_viewer.db import drops, migrate, pattern_notes, sando_snapshots, sando_status
 from drop_viewer.sando import IgnoreRule, Matcher, SandoSync, Snapshot
 from drop_viewer.schemas import DropBatch, DropEvent
 
@@ -522,3 +522,137 @@ def test_mixed_pattern_keeps_sample_approval_separate_from_pattern_approval(
     )["items"][0]
     assert pattern["sando_allowed"] is False
     assert pattern["sample"]["sando_allowed"] is True
+
+
+def test_management_closing_is_excluded_before_grouping_but_preserved_in_live_events(
+    engine: Engine, event: dict[str, Any],
+) -> None:
+    settings = Settings(
+        ingest_token=TOKEN, trusted_management_hosts="192.168.5.12,192.168.5.7",
+    )
+    client = TestApp(create_app(settings, engine))
+    reset = {
+        **event, "source": {"ip": "10.0.20.40", "port": 11000},
+        "destination": {"ip": "192.168.5.12", "port": 25035},
+        "tcp_flags": ["RST"],
+    }
+    fin = {
+        **reset, "event_id": str(uuid4()), "tcp_flags": ["FIN", "ACK"],
+        "source": {"ip": "10.0.20.23", "port": 3000},
+        "destination": {"ip": "192.168.5.12", "port": 19175},
+    }
+    ack = {
+        **reset, "event_id": str(uuid4()), "tcp_flags": ["ACK"],
+        "timestamp": "2026-12-06T01:37:39Z",
+    }
+    client.post_json(
+        "/v1/firewall/drops", {"schema_version": 1, "events": [reset, fin, ack]},
+        headers={"Authorization": f"Bearer {TOKEN}"}, status=204,
+    )
+    repository.save_pattern_notes(engine, reset["event_id"], "Keep investigation notes")
+    patterns = client.get("/v1/firewall/drop-patterns?limit=1").json
+    assert patterns["total"] == 1
+    assert patterns["summary"]["total"] == 1
+    assert patterns["items"][0]["count"] == 1
+    assert patterns["items"][0]["sample"]["event_id"] == ack["event_id"]
+    assert patterns["items"][0]["first_seen"] == patterns["items"][0]["last_seen"]
+    assert patterns["items"][0]["notes"] == "Keep investigation notes"
+    all_filters = client.get(
+        "/v1/firewall/drop-patterns?include_hidden=true&include_sando_allowed=true",
+    ).json
+    assert all_filters["summary"]["total"] == 1
+    raw = client.get("/v1/firewall/drops").json
+    assert raw["total"] == 3
+    assert {item["event_id"] for item in raw["items"]} == {
+        reset["event_id"], fin["event_id"], ack["event_id"],
+    }
+    assert next(
+        item for item in raw["items"] if item["event_id"] == reset["event_id"]
+    )["tcp_flags"] == ["RST"]
+
+
+@pytest.mark.parametrize(("source", "destination", "protocol", "flags", "excluded"), [
+    ("10.0.20.40", "192.168.5.12", 6, ["RST"], True),
+    ("10.0.20.40", "192.168.5.7", 6, ["FIN", "ACK"], True),
+    ("10.0.20.40", "192.168.5.12", 6, ["ACK"], False),
+    ("10.0.20.40", "192.168.5.12", 6, ["SYN"], False),
+    ("10.0.20.40", "192.168.5.13", 6, ["RST"], False),
+    ("192.168.5.12", "10.0.20.40", 6, ["FIN", "ACK"], False),
+    ("10.0.20.40", None, 6, ["RST"], False),
+    ("10.0.20.40", "192.168.5.12", 17, [], False),
+    ("2001:db8::2", "2001:0db8::1", 6, ["RST"], True),
+])
+def test_management_filter_uses_actual_destination_and_only_tcp_fin_or_rst(
+    engine: Engine, event: dict[str, Any], source: str, destination: str | None,
+    protocol: int, flags: list[str], excluded: bool,
+) -> None:
+    settings = Settings(
+        ingest_token=TOKEN,
+        trusted_management_hosts="192.168.5.12,192.168.5.7,2001:db8::1",
+    )
+    client = TestApp(create_app(settings, engine))
+    packet = {
+        **event, "ip_version": None, "source": {"ip": source, "port": 10000},
+        "destination": {"ip": destination, "port": 56758},
+        "protocol": protocol, "tcp_flags": flags,
+    }
+    if protocol != 6:
+        del packet["tcp_flags"]
+    client.post_json(
+        "/v1/firewall/drops", {"schema_version": 1, "events": [packet]},
+        headers={"Authorization": f"Bearer {TOKEN}"}, status=204,
+    )
+    assert client.get("/v1/firewall/drop-patterns").json["total"] == (0 if excluded else 1)
+    assert client.get("/v1/firewall/drops").json["total"] == 1
+
+
+def test_management_hosts_reclassify_history_on_restart_without_deleting_metadata(
+    engine: Engine, event: dict[str, Any],
+) -> None:
+    closing = {
+        **event, "tcp_flags": ["RST"],
+        "destination": {"ip": "192.168.5.12", "port": 25035},
+    }
+    save(engine, closing)
+    repository.save_pattern_notes(engine, closing["event_id"], "Preserve notes")
+    repository.set_patterns_hidden(engine, [closing["event_id"]], True)
+    assert repository.list_drops(engine, aggregate=True, include_hidden=True)["total"] == 1
+    sync = SandoSync(engine, "", "192.168.5.12")
+    sync.refresh()
+    assert repository.list_drops(engine, aggregate=True, include_hidden=True)["total"] == 0
+    assert repository.list_drops(engine, include_hidden=True)["total"] == 1
+    with engine.connect() as connection:
+        assert connection.execute(select(drops.c.management_closing)).scalar_one() is True
+        assert connection.execute(select(pattern_notes.c.notes)).scalar_one() == "Preserve notes"
+    disabled = SandoSync(engine, "")
+    disabled.refresh()
+    restored = repository.list_drops(engine, aggregate=True, include_hidden=True)["items"][0]
+    assert restored["hidden"] is True
+    assert restored["notes"] == "Preserve notes"
+    assert restored["sample"]["timestamp"] == closing["timestamp"]
+
+
+def test_management_migration_preserves_existing_events_and_defaults_to_visible(
+    engine: Engine, event: dict[str, Any],
+) -> None:
+    closing = {
+        **event, "tcp_flags": ["FIN", "ACK"],
+        "destination": {"ip": "192.168.5.12", "port": 25035},
+    }
+    save(engine, closing)
+    config = Config("alembic.ini")
+    config.set_main_option("script_location", "alembic")
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0007")
+    migrate(engine)
+    with engine.connect() as connection:
+        row = connection.execute(select(drops.c.management_closing, drops.c.payload)).one()
+        assert row.management_closing is False
+        assert row.payload["tcp_flags"] == ["FIN", "ACK"]
+        assert row.payload["timestamp"] == closing["timestamp"]
+    assert repository.list_drops(engine, aggregate=True)["total"] == 1
+    sync = SandoSync(engine, "", "192.168.5.12")
+    sync.refresh()
+    assert repository.list_drops(engine, aggregate=True)["total"] == 0
+    assert repository.list_drops(engine)["total"] == 1

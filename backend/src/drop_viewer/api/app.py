@@ -87,5 +87,8 @@ def create_app(settings: Settings, engine: Engine, sando: SandoSync | None = Non
         return wrapped
 
     app.install(database_errors)
-    register_routes(app, settings, engine, sando or SandoSync(engine, settings.sando_urls))
+    register_routes(
+        app, settings, engine,
+        sando or SandoSync(engine, settings.sando_urls, settings.trusted_management_hosts),
+    )
     return app
