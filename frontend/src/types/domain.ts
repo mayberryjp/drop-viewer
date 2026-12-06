@@ -67,3 +67,21 @@ export interface PatternResponse {
   total: number;
   summary: Summary;
 }
+
+export interface SandoEndpointStatus {
+  url: string;
+  last_attempt: string | null;
+  last_sync: string | null;
+  entry_count: number;
+  error: string | null;
+  cached: boolean;
+}
+
+export interface SandoStatusResponse {
+  status: "ok";
+  items: SandoEndpointStatus[];
+  refresh_interval_seconds: number;
+  reclassifying: boolean;
+  reclassification_error: string | null;
+  server_time: string;
+}

@@ -70,6 +70,15 @@ Index(
     "ix_drop_viewer_pattern", drops.c.client_ip, drops.c.server_ip, drops.c.server_port,
     drops.c.timestamp_key, drops.c.action, drops.c.hostname,
 )
+Index(
+    "ix_drop_viewer_sando_pattern", drops.c.sando_allowed,
+    drops.c.client_ip, drops.c.server_ip, drops.c.server_port,
+    drops.c.timestamp_key, drops.c.action, drops.c.hostname,
+)
+Index(
+    "ix_drop_viewer_sando_id", drops.c.sando_allowed, drops.c.id,
+    drops.c.client_ip, drops.c.server_ip, drops.c.server_port, drops.c.action, drops.c.hostname,
+)
 
 hidden_patterns = Table(
     "drop_viewer_hidden_patterns",
@@ -97,6 +106,16 @@ sando_snapshots = Table(
     Column("url", String, primary_key=True),
     Column("etag", String),
     Column("rules", JSON, nullable=False),
+)
+
+sando_status = Table(
+    "drop_viewer_sando_status",
+    metadata,
+    Column("url", String, primary_key=True),
+    Column("last_attempt", String),
+    Column("last_sync", String),
+    Column("entry_count", Integer, nullable=False, server_default="0"),
+    Column("error", Text),
 )
 
 

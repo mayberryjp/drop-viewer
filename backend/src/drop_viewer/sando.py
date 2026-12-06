@@ -1,25 +1,26 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from ipaddress import ip_address
 from itertools import product
-from threading import Event, RLock, Thread
-from typing import Annotated, Literal
+from threading import Event, Lock, RLock, Thread
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, field_validator
-from sqlalchemy import Engine, bindparam, delete, select, update
+from sqlalchemy import Engine, bindparam, delete, func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from drop_viewer.db import drops, sando_snapshots
+from drop_viewer.db import arrival_time, drops, sando_snapshots, sando_status
 from drop_viewer.schemas import DropEvent
 
 logger = logging.getLogger(__name__)
-REFRESH_INTERVAL_SECONDS = 600
+REFRESH_INTERVAL_SECONDS = 60
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+HISTORY_BATCH_SIZE = 1000
 
 
 def rule_number(value: object) -> int | Literal["*"]:
@@ -69,6 +70,15 @@ RULES = TypeAdapter(list[IgnoreRule])
 class Snapshot:
     etag: str | None
     rules: tuple[IgnoreRule, ...]
+
+
+@dataclass(frozen=True)
+class EndpointStatus:
+    url: str
+    last_attempt: str | None = None
+    last_sync: str | None = None
+    entry_count: int = 0
+    error: str | None = None
 
 
 class Matcher:
@@ -121,77 +131,157 @@ class SandoSync:
         self.engine = engine
         self.urls = tuple(urls.split(",")) if urls else ()
         self.lock = RLock()
+        self.refresh_lock = Lock()
         with engine.connect() as connection:
             self.snapshots = {
                 row.url: Snapshot(row.etag, tuple(RULES.validate_python(row.rules)))
                 for row in connection.execute(select(sando_snapshots))
                 if row.url in self.urls
             }
+            stored_status = {
+                row.url: EndpointStatus(
+                    row.url, row.last_attempt, row.last_sync, row.entry_count, row.error,
+                )
+                for row in connection.execute(select(sando_status))
+            }
+        self.statuses = {
+            url: stored_status.get(
+                url, EndpointStatus(
+                    url, entry_count=len(self.snapshots[url].rules) if url in self.snapshots else 0,
+                ),
+            )
+            for url in self.urls
+        }
         self.matcher = self._matcher(self.snapshots)
         self.initialized = False
+        self.reclassifying = False
+        self.reclassification_error: str | None = None
 
     @staticmethod
     def _matcher(snapshots: dict[str, Snapshot]) -> Matcher:
         return Matcher(rule for snapshot in snapshots.values() for rule in snapshot.rules)
 
     def refresh(self) -> None:
+        with self.refresh_lock:
+            self._refresh()
+
+    def status(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "status": "ok",
+                "items": [
+                    {**asdict(self.statuses[url]), "cached": url in self.snapshots}
+                    for url in self.urls
+                ],
+                "refresh_interval_seconds": REFRESH_INTERVAL_SECONDS,
+                "reclassifying": self.reclassifying,
+                "reclassification_error": self.reclassification_error,
+                "server_time": arrival_time(),
+            }
+
+    def _refresh(self) -> None:
         snapshots = dict(self.snapshots)
+        statuses = dict(self.statuses)
         for url in self.urls:
+            attempted = arrival_time()
             try:
                 snapshots[url] = fetch_snapshot(url, snapshots.get(url))
-            except (OSError, HTTPException, ValueError):
+                statuses[url] = EndpointStatus(
+                    url, attempted, arrival_time(), len(snapshots[url].rules),
+                )
+            except (OSError, HTTPException, ValueError) as exc:
+                statuses[url] = replace(
+                    statuses[url], last_attempt=attempted, error=str(exc),
+                )
                 logger.exception(
                     "Sando refresh failed url=%s; retaining last successful list "
-                    "(cached=%s); retrying in ten minutes",
+                    "(cached=%s); retrying in one minute",
                     url, url in snapshots,
                 )
         matcher = self._matcher(snapshots)
         with self.lock:
-            if snapshots == self.snapshots and self.initialized:
-                return
+            reclassify = not self.initialized or matcher.keys != self.matcher.keys
             with self.engine.begin() as connection:
                 connection.execute(
                     delete(sando_snapshots).where(sando_snapshots.c.url.not_in(self.urls)),
                 )
+                connection.execute(
+                    delete(sando_status).where(sando_status.c.url.not_in(self.urls)),
+                )
                 for url, snapshot in snapshots.items():
+                    if snapshot == self.snapshots.get(url):
+                        continue
+                    values = {
+                        "etag": snapshot.etag,
+                        "rules": [rule.model_dump() for rule in snapshot.rules],
+                    }
                     connection.execute(
-                        insert(sando_snapshots).values(
-                            url=url, etag=snapshot.etag,
-                            rules=[rule.model_dump() for rule in snapshot.rules],
-                        ).on_conflict_do_update(
-                            index_elements=["url"],
-                            set_={
-                                "etag": snapshot.etag,
-                                "rules": [rule.model_dump() for rule in snapshot.rules],
-                            },
+                        insert(sando_snapshots).values(url=url, **values).on_conflict_do_update(
+                            index_elements=["url"], set_=values,
                         ),
                     )
-                changed = 0
-                last_id = 0
-                while rows := connection.execute(
-                    select(drops.c.id, drops.c.payload, drops.c.sando_allowed)
-                    .where(drops.c.id > last_id).order_by(drops.c.id).limit(1000),
-                ).all():
-                    updates = []
-                    for row in rows:
-                        allowed = matcher.matches(DropEvent.model_validate(row.payload))
-                        if allowed != row.sando_allowed:
-                            updates.append({"row_id": row.id, "allowed": allowed})
-                    if updates:
-                        connection.execute(
-                            update(drops).where(drops.c.id == bindparam("row_id"))
-                            .values(sando_allowed=bindparam("allowed")),
-                            updates,
-                        )
-                        changed += len(updates)
-                    last_id = rows[-1].id
+                for status in statuses.values():
+                    values = asdict(status)
+                    connection.execute(
+                        insert(sando_status).values(**values).on_conflict_do_update(
+                            index_elements=["url"],
+                            set_={key: value for key, value in values.items() if key != "url"},
+                        ),
+                    )
+                high_water = connection.execute(select(func.max(drops.c.id))).scalar_one() or 0
             self.snapshots = snapshots
             self.matcher = matcher
-            self.initialized = True
+            self.statuses = statuses
+            self.reclassifying = reclassify
+            self.initialized = not reclassify
+            self.reclassification_error = None
+        changed = 0
+        try:
+            if reclassify:
+                changed = self._reclassify(matcher, high_water)
+        except (SQLAlchemyError, ValueError) as exc:
+            with self.lock:
+                self.reclassification_error = str(exc)
+            logger.exception("Sando history classification failed; retrying in one minute")
+            raise
+        else:
+            with self.lock:
+                self.initialized = True
+        finally:
+            with self.lock:
+                self.reclassifying = False
         logger.info(
             "Sando refresh endpoints=%s cached=%s rules=%s events_reclassified=%s",
             len(self.urls), len(snapshots), len(matcher.keys), changed,
         )
+
+    def _reclassify(self, matcher: Matcher, high_water: int) -> int:
+        last_id = 0
+        changed = 0
+        while last_id < high_water:
+            with self.engine.connect() as connection:
+                rows = connection.execute(
+                    select(drops.c.id, drops.c.payload, drops.c.sando_allowed)
+                    .where(drops.c.id > last_id, drops.c.id <= high_water)
+                    .order_by(drops.c.id).limit(HISTORY_BATCH_SIZE),
+                ).all()
+            if not rows:
+                break
+            updates = []
+            for row in rows:
+                allowed = matcher.matches(DropEvent.model_validate(row.payload))
+                if allowed != row.sando_allowed:
+                    updates.append({"row_id": row.id, "allowed": allowed})
+            if updates:
+                with self.engine.begin() as connection:
+                    connection.execute(
+                        update(drops).where(drops.c.id == bindparam("row_id"))
+                        .values(sando_allowed=bindparam("allowed")),
+                        updates,
+                    )
+                changed += len(updates)
+            last_id = rows[-1].id
+        return changed
 
 
 def _run(sync: SandoSync, stop: Event) -> None:
@@ -199,7 +289,7 @@ def _run(sync: SandoSync, stop: Event) -> None:
         try:
             sync.refresh()
         except (SQLAlchemyError, ValueError):
-            logger.exception("Sando classification refresh failed; retrying in ten minutes")
+            logger.exception("Sando classification refresh failed; retrying in one minute")
 
 
 @contextmanager

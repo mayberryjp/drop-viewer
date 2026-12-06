@@ -255,14 +255,14 @@ def list_drops(
                     "server_port": row["server_port"],
                     "hidden": row["hidden"],
                     "notes": row["notes"],
-                    "sando_allowed": row["sample_sando_allowed"],
+                    "sando_allowed": bool(row["sando_allowed"]),
                     "count": row["count"],
                     "first_seen": local_timestamp(row["first_seen"]),
                     "last_seen": local_timestamp(row["last_seen"]),
                     "sample": {
                         **row["payload"], "received_at": row["received_at"],
                         "timestamp_local": local_timestamp(row["payload"]["timestamp"]),
-                        "sando_allowed": bool(row["sando_allowed"]),
+                        "sando_allowed": row["sample_sando_allowed"],
                     },
                 }
                 for row in connection.execute(pattern_query).mappings()

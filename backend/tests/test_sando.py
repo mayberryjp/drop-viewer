@@ -1,5 +1,6 @@
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
@@ -17,7 +18,7 @@ from alembic import command
 from drop_viewer import repository, sando
 from drop_viewer.api.app import create_app
 from drop_viewer.config import Settings
-from drop_viewer.db import drops, migrate, sando_snapshots
+from drop_viewer.db import drops, migrate, sando_snapshots, sando_status
 from drop_viewer.sando import IgnoreRule, Matcher, SandoSync, Snapshot
 from drop_viewer.schemas import DropBatch, DropEvent
 
@@ -238,7 +239,7 @@ def test_refresh_reclassifies_more_than_one_history_page(
     assert result["items"][0]["sando_allowed"] is True
 
 
-def test_refresh_rollback_keeps_cached_policy_and_event_flags_consistent(
+def test_failed_history_batch_keeps_new_policy_and_retries_with_unchanged_etag(
     engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     save(engine, event)
@@ -260,12 +261,14 @@ def test_refresh_rollback_keeps_cached_policy_and_event_flags_consistent(
             sync.refresh()
     finally:
         sqlalchemy_event.remove(engine, "before_cursor_execute", fail_update)
-    assert sync.matcher.matches(DropEvent.model_validate(event))
+    assert not sync.matcher.matches(DropEvent.model_validate(event))
+    assert "Injected failure" in sync.status()["reclassification_error"]
     with engine.connect() as connection:
-        assert connection.execute(select(sando_snapshots.c.etag)).scalar_one() == '"a"'
+        assert connection.execute(select(sando_snapshots.c.etag)).scalar_one() == '"b"'
         assert connection.execute(select(drops.c.sando_allowed)).scalar_one() is True
     sync.refresh()
     assert repository.list_drops(engine)["total"] == 1
+    assert sync.status()["reclassification_error"] is None
 
 
 def test_fetch_uses_conditional_get_and_rejects_invalid_or_oversized_responses(
@@ -286,7 +289,9 @@ def test_fetch_uses_conditional_get_and_rejects_invalid_or_oversized_responses(
         "GET", "/api/ignorelist", headers={"Accept": "application/json"},
     )
     response.status = 304
+    response.read.reset_mock()
     assert sando.fetch_snapshot(URL, snapshot) is snapshot
+    response.read.assert_not_called()
     connection.request.assert_called_with(
         "GET", "/api/ignorelist",
         headers={"Accept": "application/json", "If-None-Match": '"v1"'},
@@ -345,3 +350,175 @@ def test_worker_refreshes_on_startup_and_repeats_until_shutdown(
         assert calls
         assert completed.wait(2)
     assert not any(thread.name == "sando-refresh" for thread in threading.enumerate())
+
+
+def test_ingestion_does_not_wait_for_slow_history_classification(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    fetch = Mock(return_value=Snapshot('"a"', ()))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    client = TestApp(create_app(Settings(ingest_token=TOKEN), engine, sync))
+    fetch.return_value = Snapshot('"b"', (rule(),))
+    scanning = threading.Event()
+    release = threading.Event()
+    original = Matcher.matches
+
+    def slow_match(matcher: Matcher, packet: DropEvent) -> bool:
+        if packet.event_id == event["event_id"]:
+            scanning.set()
+            assert release.wait(5)
+        return original(matcher, packet)
+
+    monkeypatch.setattr(Matcher, "matches", slow_match)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        refresh = executor.submit(sync.refresh)
+        try:
+            assert scanning.wait(2)
+            status = client.get("/v1/sando/status").json
+            assert status["reclassifying"] is True
+            incoming = {**event, "event_id": str(uuid4())}
+            request = executor.submit(
+                client.post_json, "/v1/firewall/drops",
+                {"schema_version": 1, "events": [incoming]},
+                headers={"Authorization": f"Bearer {TOKEN}"}, status=204,
+            )
+            assert request.result(timeout=1).status_int == 204
+        finally:
+            release.set()
+        refresh.result(timeout=5)
+    assert repository.list_drops(engine)["total"] == 0
+
+
+def test_status_lists_all_endpoints_and_persists_success_and_failure(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Mock(return_value="2026-12-06T10:00:00+09:00")
+    monkeypatch.setattr(sando, "arrival_time", clock)
+    sync = SandoSync(engine, f"{URL},{OTHER_URL}")
+    client = TestApp(create_app(Settings(ingest_token=TOKEN), engine, sync))
+    waiting = client.get("/v1/sando/status").json
+    assert [item["url"] for item in waiting["items"]] == [URL, OTHER_URL]
+    assert all(item["last_sync"] is None for item in waiting["items"])
+    assert all(item["entry_count"] == 0 for item in waiting["items"])
+    assert waiting["refresh_interval_seconds"] == 60
+    fetch = Mock(side_effect=[Snapshot('"a"', (rule(), rule())), OSError("offline")])
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync.refresh()
+    status = client.get("/v1/sando/status").json
+    assert status["items"][0] == {
+        "url": URL, "last_attempt": clock.return_value, "last_sync": clock.return_value,
+        "entry_count": 2, "error": None, "cached": True,
+    }
+    assert status["items"][1] == {
+        "url": OTHER_URL, "last_attempt": clock.return_value, "last_sync": None,
+        "entry_count": 0, "error": "offline", "cached": False,
+    }
+    restarted = SandoSync(engine, f"{URL},{OTHER_URL}")
+    assert restarted.status()["items"] == status["items"]
+    assert fetch.call_count == 2
+    empty = SandoSync(engine, "")
+    assert empty.status()["items"] == []
+
+
+def test_unchanged_policy_updates_status_without_rewriting_rules_or_scanning_history(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    clock = Mock(return_value="2026-12-06T10:00:00+09:00")
+    monkeypatch.setattr(sando, "arrival_time", clock)
+    fetch = Mock(return_value=Snapshot('"a"', (rule(),)))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    scan = Mock(side_effect=AssertionError("Unchanged rules must not rescan history"))
+    monkeypatch.setattr(sync, "_reclassify", scan)
+    statements = []
+
+    def capture(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool,
+    ) -> None:
+        statements.append(statement)
+
+    sqlalchemy_event.listen(engine, "before_cursor_execute", capture)
+    try:
+        clock.return_value = "2026-12-06T10:01:00+09:00"
+        sync.refresh()
+        assert sync.status()["items"][0]["last_sync"] == clock.return_value
+        assert not any(
+            sql.startswith("INSERT INTO drop_viewer_sando_snapshots") for sql in statements
+        )
+        assert not any(sql.startswith("UPDATE drop_viewer_events") for sql in statements)
+        assert not any("drop_viewer_events.payload" in sql for sql in statements)
+        fetch.return_value = Snapshot('"b"', (rule(),))
+        sync.refresh()
+        scan.assert_not_called()
+    finally:
+        sqlalchemy_event.remove(engine, "before_cursor_execute", capture)
+    previous_sync = sync.status()["items"][0]["last_sync"]
+    clock.return_value = "2026-12-06T10:02:00+09:00"
+    fetch.side_effect = OSError("unavailable")
+    sync.refresh()
+    status = sync.status()["items"][0]
+    assert status["last_sync"] == previous_sync
+    assert status["last_attempt"] == clock.return_value
+    assert status["entry_count"] == 1
+    assert status["error"] == "unavailable"
+    assert status["cached"] is True
+
+
+def test_status_migration_keeps_cached_rules_and_backfills_counts_without_inventing_times(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    monkeypatch.setattr(sando, "fetch_snapshot", Mock(return_value=Snapshot('"a"', (rule(),))))
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    config = Config("alembic.ini")
+    config.set_main_option("script_location", "alembic")
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0006")
+    migrate(engine)
+    restarted = SandoSync(engine, URL)
+    status = restarted.status()["items"][0]
+    assert status["entry_count"] == 1
+    assert status["last_sync"] is None
+    assert status["cached"] is True
+    assert restarted.matcher.matches(DropEvent.model_validate(event))
+    with engine.connect() as connection:
+        assert connection.execute(select(drops.c.sando_allowed)).scalar_one() is True
+        assert connection.execute(select(sando_status.c.entry_count)).scalar_one() == 1
+
+
+def test_worker_checks_policy_each_minute_and_retries_after_failure(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    sync = SandoSync(engine, "")
+    refresh = Mock(side_effect=[OperationalError("query", {}, RuntimeError("offline")), None])
+    monkeypatch.setattr(sync, "refresh", refresh)
+    stop = Mock(spec=threading.Event)
+    stop.wait.side_effect = [False, False, True]
+    sando._run(sync, stop)
+    assert refresh.call_count == 2
+    assert all(call.args == (60,) for call in stop.wait.call_args_list)
+    assert "retrying in one minute" in caplog.text
+
+
+def test_mixed_pattern_keeps_sample_approval_separate_from_pattern_approval(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = {**event, "event_id": str(uuid4()), "protocol": 17}
+    del other["tcp_flags"]
+    save(engine, other)
+    save(engine, event)
+    monkeypatch.setattr(sando, "fetch_snapshot", Mock(return_value=Snapshot('"a"', (rule(),))))
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    pattern = repository.list_drops(
+        engine, aggregate=True, include_sando_allowed=True,
+    )["items"][0]
+    assert pattern["sando_allowed"] is False
+    assert pattern["sample"]["sando_allowed"] is True

@@ -18,6 +18,12 @@
           >
             Live drops
           </v-tab>
+          <v-tab
+            value="sando"
+            to="/sando"
+          >
+            Sando imports
+          </v-tab>
         </v-tabs>
       </nav>
       <router-view />

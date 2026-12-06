@@ -247,6 +247,7 @@ def test_pattern_queries_use_indexes_for_grouping_and_hidden_lookups(
     sqlalchemy_event.listen(engine, "before_cursor_execute", capture)
     try:
         client.get("/v1/firewall/drop-patterns?limit=50")
+        client.get("/v1/firewall/drops?limit=50")
     finally:
         sqlalchemy_event.remove(engine, "before_cursor_execute", capture)
     with engine.connect() as connection:
@@ -259,8 +260,11 @@ def test_pattern_queries_use_indexes_for_grouping_and_hidden_lookups(
             assert "SEARCH drop_viewer_hidden_patterns USING COVERING INDEX" in plan
             assert "SCAN drop_viewer_hidden_patterns" not in plan
             if "GROUP BY" in statement:
-                assert "USING INDEX ix_drop_viewer_pattern" in plan
+                assert "USING INDEX ix_drop_viewer_sando_pattern (sando_allowed=?)" in plan
                 assert "USE TEMP B-TREE FOR GROUP BY" not in plan
+            elif "ORDER BY" in statement:
+                assert "USING INDEX ix_drop_viewer_sando_id (sando_allowed=?)" in plan
+                assert "USE TEMP B-TREE FOR ORDER BY" not in plan
 
 
 def test_summary_and_page_share_a_snapshot(

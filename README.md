@@ -167,7 +167,11 @@ $env:SANDO_URLS = "http://sando.farm.mayberry.farm:8044,http://another-sando:804
 ```
 
 The backend reads each instance's `GET /api/ignorelist` at startup and every
-ten minutes, using ETag conditional requests when available. No Sando requests
+minute, using ETag conditional requests when available. A successful **304**
+does not download the list, rewrite cached rules, or rescan event history.
+Even a changed ETag does not trigger history scanning when the effective rules
+are unchanged. Viewer polling stays at two seconds for Live drops and one minute
+for Patterns. No Sando requests
 are made during ingestion or viewer reads. Requests time out after ten seconds
 per endpoint; redirects are not followed and responses are limited to 16 MiB.
 The GET API requires no authentication in the current Sando contract.
@@ -185,8 +189,13 @@ Classification is stored in a separate non-null boolean column, not in the
 exporter's original payload. The startup migration adds it with `false` for
 existing records and creates persistent per-endpoint policy snapshots without
 deleting events, notes, or hidden settings. Startup refresh classifies existing
-history; subsequent policy changes reclassify stored events atomically alongside
-the policy cache. New events use the current cached policy. Event IDs, original
+history; subsequent policy changes publish the cached policy atomically and
+reclassify history in batches of up to 1,000 events. History matching does not
+hold the ingestion lock or a long-running write transaction. During a refresh,
+historical flags and counts update progressively; new events immediately use
+the current cached policy. A failed history batch rolls back that batch, reports
+an error on the status page, and retries on the next import even with an unchanged
+ETag. Event IDs, original
 payloads, timestamps, and retry deduplication remain unchanged.
 
 If an endpoint fails or returns an invalid list, its **entire last successful
@@ -205,6 +214,34 @@ Filtering precedes aggregation, so default counts and first/last seen include
 only unapproved events. Mixed patterns remain visible for their unapproved
 occurrences. A pattern's `sando_allowed` is true only when **all events in that
 filtered aggregate** are approved; its sample carries the sample event's own flag.
+
+### Import status
+
+The **Sando imports** tab (`/sando`) lists every configured endpoint, its last
+successful sync, imported ignore-list entry count, last attempt, and any failure.
+Successful unchanged-list (304) checks advance the last sync time. Failed checks
+keep the last successful time and count and indicate whether a cached list is
+available. Counts include every entry imported from that endpoint, not just
+unique rules across all endpoints. Times use the API container's local timezone.
+
+Status timestamps, counts, and endpoint errors persist across backend restarts.
+Existing policy snapshots are migrated with their known entry counts but without
+inventing a previous sync time; the page shows **Not recorded** until the next
+successful check. An endpoint with no successful import shows **Never**.
+The page also reports historical classification progress or failures separately.
+It refreshes every minute while visible; **Refresh** only reads status and never
+starts a Sando import.
+
+`GET /v1/sando/status` returns `items` with `url`, `last_attempt`, `last_sync`,
+`entry_count`, `error`, and `cached`, plus `refresh_interval_seconds`,
+`reclassifying`, `reclassification_error`, and `server_time`.
+It is read-only and unauthenticated like the other private-network viewer APIs.
+
+The startup migration also adds Sando-filtered indexes for pattern aggregation,
+event summaries, and newest-arrival pagination. This avoids repeated payload
+lookups during default pattern scans and sorting the full matching history for
+each live page. Building these indexes over existing history can take time on
+the first upgraded startup; allow migrations to complete before sending requests.
 
 ## Ingestion contract
 

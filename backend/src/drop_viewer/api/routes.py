@@ -166,6 +166,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine, sando: Sand
 
     app.get("/health")(health)
     app.get("/ready")(ready)
+    app.get("/v1/sando/status")(sando.status)
     app.post("/v1/firewall/drops")(receive_drops)
     app.get("/v1/firewall/drops")(get_drops)
     app.get("/v1/firewall/drop-patterns")(get_patterns)
