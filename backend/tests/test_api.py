@@ -706,6 +706,7 @@ def test_pattern_notes_follow_normalized_connection_and_survive_restart_and_hidi
         **event,
         "received_at": raw["items"][-1]["received_at"],
         "timestamp_local": local_timestamp(event["timestamp"]),
+        "sando_allowed": False,
     }
 
 

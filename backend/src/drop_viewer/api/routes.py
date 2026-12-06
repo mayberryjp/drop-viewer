@@ -9,6 +9,7 @@ from sqlalchemy import Engine, select
 from drop_viewer import repository
 from drop_viewer.config import Settings
 from drop_viewer.db import drops
+from drop_viewer.sando import SandoSync
 from drop_viewer.schemas import (
     Action,
     Direction,
@@ -25,7 +26,7 @@ def fail(status: int, code: str, message: str, detail: str = "") -> HTTPError:
     return HTTPError(status, {"status": "error", "code": code, "error": message, "detail": detail})
 
 
-def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
+def register_routes(app: Bottle, settings: Settings, engine: Engine, sando: SandoSync) -> None:
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "drop-viewer"}
 
@@ -58,7 +59,10 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
                 for error in exc.errors(include_input=False, include_context=False)[:10]
             )
             raise fail(400, "validation_error", "Invalid schema or events", details) from exc
-        repository.save_batch(engine, batch, request.environ["drop_viewer.received_at"])
+        with sando.lock:
+            repository.save_batch(
+                engine, batch, request.environ["drop_viewer.received_at"], sando.matcher.matches,
+            )
         response.status = 204
         return ""
 
@@ -154,6 +158,7 @@ def register_routes(app: Bottle, settings: Settings, engine: Engine) -> None:
             sort=(choice("sort", get_args(PatternSort)) or "count") if aggregate else "count",
             sort_direction=choice("sort_direction", ("asc", "desc")) or "desc",
             include_hidden=choice("include_hidden", ("true", "false")) == "true",
+            include_sando_allowed=choice("include_sando_allowed", ("true", "false")) == "true",
         )
 
     def get_patterns() -> dict[str, Any]:

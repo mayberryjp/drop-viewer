@@ -7,7 +7,7 @@ import { useEventsStore } from "@/stores/events";
 import type { DropEvent } from "@/types/domain";
 
 const store = useEventsStore();
-const { items, total, page, loading, error, updatedAt } = storeToRefs(store);
+const { items, total, page, loading, error, updatedAt, showSandoAllowed } = storeToRefs(store);
 const search = ref<string | null>(store.search);
 const paused = ref(false);
 const selected = ref<DropEvent | null>(null);
@@ -66,6 +66,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
     <p class="text-body-2 muted mb-4">
       Individual events, newest arrivals first. No grouping or deduplication in this view.
       Includes hidden patterns. Refreshes every two seconds on page one while this browser tab is visible.
+      Sando-allowed events are excluded unless enabled below.
     </p>
     <v-card>
       <form
@@ -94,6 +95,12 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         >
           {{ paused ? 'Live updates paused' : page > 1 ? 'Live updates paused beyond page one' : 'Live / 2-second refresh' }}
         </span>
+        <v-checkbox
+          :model-value="showSandoAllowed"
+          label="Show Sando allowed"
+          hide-details
+          @update:model-value="store.applyShowSandoAllowed($event === true)"
+        />
       </form>
       <v-divider />
       <v-progress-linear

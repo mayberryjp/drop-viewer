@@ -1,11 +1,12 @@
+from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import Engine, and_, case, delete, func, literal, or_, select
+from sqlalchemy import Engine, Integer, and_, case, delete, func, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.sql.elements import ColumnElement
 
 from drop_viewer.db import arrival_time, arrival_time_key, drops, hidden_patterns, pattern_notes
-from drop_viewer.schemas import DropBatch, local_timestamp, timestamp_key
+from drop_viewer.schemas import DropBatch, DropEvent, local_timestamp, timestamp_key
 
 
 def pattern_dimensions() -> list[ColumnElement[Any]]:
@@ -64,7 +65,10 @@ def set_patterns_hidden(engine: Engine, sample_event_ids: list[str], hidden: boo
         return result.rowcount
 
 
-def save_batch(engine: Engine, batch: DropBatch, received_at: str) -> None:
+def save_batch(
+    engine: Engine, batch: DropBatch, received_at: str,
+    sando_matches: Callable[[DropEvent], bool] | None = None,
+) -> None:
     received_at_key = arrival_time_key(received_at)
     with engine.begin() as connection:
         for event in batch.events:
@@ -85,6 +89,7 @@ def save_batch(engine: Engine, batch: DropBatch, received_at: str) -> None:
                     destination_ip=event.destination.ip,
                     rule_id=event.rule_id,
                     protocol=event.protocol,
+                    sando_allowed=sando_matches(event) if sando_matches is not None else False,
                     payload=payload,
                 )
                 .on_conflict_do_nothing(index_elements=["event_id"])
@@ -131,11 +136,14 @@ def list_drops(
     sort: str = "count",
     sort_direction: str = "desc",
     include_hidden: bool = False,
+    include_sando_allowed: bool = False,
 ) -> dict[str, Any]:
     clauses: list[ColumnElement[bool]] = []
     hidden = pattern_is_hidden(pattern_dimensions())
     if not include_hidden:
         clauses.append(~hidden)
+    if not include_sando_allowed:
+        clauses.append(drops.c.sando_allowed.is_(False))
     for column, value in (
         (drops.c.action, action),
         (drops.c.direction, direction),
@@ -167,7 +175,8 @@ def list_drops(
         clauses.append(drops.c.timestamp_key <= timestamp_key(until))
     condition = and_(True, *clauses)
     query = (
-        select(drops.c.payload, drops.c.received_at).where(condition).order_by(drops.c.id.desc())
+        select(drops.c.payload, drops.c.received_at, drops.c.sando_allowed)
+        .where(condition).order_by(drops.c.id.desc())
     )
     if limit is not None:
         query = query.limit(limit)
@@ -182,6 +191,7 @@ def list_drops(
                 func.min(drops.c.timestamp_key).label("first_seen"),
                 func.max(drops.c.timestamp_key).label("last_seen"),
                 func.max(drops.c.id).label("sample_id"),
+                func.min(drops.c.sando_allowed.cast(Integer)).label("sando_allowed"),
             )
             .where(condition)
             .group_by(*dimensions)
@@ -205,7 +215,9 @@ def list_drops(
             select(
                 patterns.c.client_ip, patterns.c.server_ip, patterns.c.server_port,
                 patterns.c.count, patterns.c.first_seen, patterns.c.last_seen,
+                patterns.c.sando_allowed,
                 drops.c.payload, drops.c.received_at,
+                drops.c.sando_allowed.label("sample_sando_allowed"),
                 hidden.label("hidden"),
                 func.coalesce(pattern_notes.c.notes, "").label("notes"),
             )
@@ -243,12 +255,14 @@ def list_drops(
                     "server_port": row["server_port"],
                     "hidden": row["hidden"],
                     "notes": row["notes"],
+                    "sando_allowed": row["sample_sando_allowed"],
                     "count": row["count"],
                     "first_seen": local_timestamp(row["first_seen"]),
                     "last_seen": local_timestamp(row["last_seen"]),
                     "sample": {
                         **row["payload"], "received_at": row["received_at"],
                         "timestamp_local": local_timestamp(row["payload"]["timestamp"]),
+                        "sando_allowed": bool(row["sando_allowed"]),
                     },
                 }
                 for row in connection.execute(pattern_query).mappings()
@@ -259,6 +273,7 @@ def list_drops(
                 {
                     **row.payload, "received_at": row.received_at,
                     "timestamp_local": local_timestamp(row.payload["timestamp"]),
+                    "sando_allowed": row.sando_allowed,
                 }
                 for row in connection.execute(query)
             ]

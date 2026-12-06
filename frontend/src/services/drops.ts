@@ -6,9 +6,13 @@ export async function listDropEvents(
   limit: number,
   offset: number,
   signal: AbortSignal,
+  includeSandoAllowed = false,
 ): Promise<DropResponse> {
   const response = await api.get<DropResponse>("/firewall/drops", {
-    params: { search: search.trim() || undefined, limit, offset, include_hidden: true },
+    params: {
+      search: search.trim() || undefined, limit, offset, include_hidden: true,
+      include_sando_allowed: includeSandoAllowed,
+    },
     signal,
   });
   return response.data;
@@ -22,6 +26,7 @@ export async function listDrops(
   sort: PatternSort,
   sortDirection: SortDirection = "desc",
   includeHidden = false,
+  includeSandoAllowed = false,
 ): Promise<PatternResponse> {
   const params = {
     limit,
@@ -30,6 +35,7 @@ export async function listDrops(
     sort,
     sort_direction: sortDirection,
     include_hidden: includeHidden,
+    include_sando_allowed: includeSandoAllowed,
   };
   const response = await api.get<PatternResponse>("/firewall/drop-patterns", { params, signal });
   return response.data;

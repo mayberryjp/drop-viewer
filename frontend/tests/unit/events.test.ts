@@ -16,6 +16,7 @@ const event: DropEvent = {
   hostname: "docker-host-01", interface: "veth_app", action: "DROP", direction: "ingress",
   ip_version: 6, source: { ip: "2001:db8::1", port: 0 },
   destination: { ip: null, port: null }, protocol: 0, tcp_flags: [],
+  sando_allowed: false,
   packet_bytes: 0, rule_id: "default", policy_generation: 0, reason: "default-deny",
 };
 const result: DropResponse = {
@@ -39,10 +40,10 @@ it("preserves repeated drops and API arrival order, replacing the snapshot on re
   expect(store.updatedAt).toBe("2026-12-03 18:01:02");
   store.page = 3;
   await store.load();
-  expect(list).toHaveBeenLastCalledWith("", 50, 100, expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith("", 50, 100, expect.any(AbortSignal), false);
   await store.applySearch("host");
   expect(store.page).toBe(1);
-  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), false);
 });
 
 it("retains the last successful snapshot on failure and clears the error on retry", async () => {
@@ -82,6 +83,29 @@ it("ignores superseded and cancelled requests", async () => {
   expect(store.error).toBeNull();
 });
 
+it.each([
+  { protocol: 1, name: "ICMP" },
+  { protocol: 6, name: "TCP" },
+  { protocol: 17, name: "UDP" },
+  { protocol: 58, name: "ICMPv6" },
+  { protocol: 253, name: "253" },
+  { protocol: null, name: "Unknown" },
+])("renders protocol $protocol as $name in the live cell and tooltip", ({ protocol, name }) => {
+  const wrapper = mount(EventTable, {
+    props: { items: [{ ...event, protocol }] },
+    global: {
+      stubs: {
+        VTable: { template: "<table><slot /></table>" },
+        VChip: { template: "<span><slot /></span>" },
+        VBtn: { template: "<button><slot /></button>" },
+      },
+    },
+  });
+  const cell = wrapper.findAll("tbody td")[8]!;
+  expect(cell.text()).toBe(name);
+  expect(cell.attributes("title")).toBe(name);
+});
+
 it("renders every raw row, preserves zero and missing values, and opens full details", async () => {
   const wrapper = mount(EventTable, {
     props: { items: result.items },
@@ -103,7 +127,8 @@ it("renders every raw row, preserves zero and missing values, and opens full det
   expect(cells[7]!.text()).toBe("-");
   expect(cells[8]!.text()).toBe("0");
   expect(cells[10]!.text()).toBe("0");
-  expect(cells[13]!.text()).toBe("Details");
+  expect(cells[13]!.text()).toBe("No");
+  expect(cells[14]!.text()).toBe("Details");
   expect(wrapper.find("thead").text()).not.toContain("Source port");
   expect(wrapper.find("thead").text()).not.toContain("IP version");
   expect(wrapper.find("thead").text()).not.toContain("Policy generation");
@@ -113,4 +138,18 @@ it("renders every raw row, preserves zero and missing values, and opens full det
   expect(wrapper.emitted("select")?.[0]).toEqual([event]);
   await wrapper.setProps({ items: [{ ...event, destination: { ...event.destination, port: 0 } }] });
   expect(wrapper.findAll("tbody td")[7]!.text()).toBe("0");
+  await wrapper.setProps({ items: [{ ...event, sando_allowed: true }] });
+  expect(wrapper.findAll("tbody td")[13]!.text()).toBe("Yes");
+});
+
+it("includes Sando allowed only when requested and resets pagination", async () => {
+  list.mockResolvedValue(result);
+  const store = useEventsStore();
+  store.page = 3;
+  store.search = "host";
+  await store.applyShowSandoAllowed(true);
+  expect(store.page).toBe(1);
+  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), true);
+  await store.applyShowSandoAllowed(false);
+  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), false);
 });

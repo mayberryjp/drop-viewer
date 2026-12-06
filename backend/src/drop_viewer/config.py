@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -15,6 +17,29 @@ class Settings(BaseSettings):
         default=2_097_152, ge=1024, le=16_777_216, validation_alias="MAX_BODY_BYTES"
     )
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
+    sando_urls: str = Field(default="", validation_alias="SANDO_URLS")
+
+    @field_validator("sando_urls")
+    @classmethod
+    def validate_sando_urls(cls, value: str) -> str:
+        urls = []
+        for item in value.split(","):
+            url = item.strip().rstrip("/")
+            if not url:
+                if value.strip():
+                    raise ValueError("SANDO_URLS must be comma-separated HTTP(S) origins")
+                continue
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path or parsed.query or parsed.fragment
+                or (parsed.port is not None and not 1 <= parsed.port <= 65535)
+            ):
+                raise ValueError("SANDO_URLS must be comma-separated HTTP(S) origins")
+            if url not in urls:
+                urls.append(url)
+        return ",".join(urls)
 
     @field_validator("ingest_token")
     @classmethod

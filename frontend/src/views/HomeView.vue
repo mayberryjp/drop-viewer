@@ -11,6 +11,7 @@ const {
   items, total, occurrences, sort, sortDirection, loading, error,
   updatingVisibility, visibilityError, showHidden, page, updatedAt,
   savingNotes, notesError,
+  showSandoAllowed,
 } = storeToRefs(store);
 const selected = ref<DropEvent | null>(null);
 const selectedIds = ref<string[]>([]);
@@ -152,6 +153,13 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           @update:model-value="store.applyShowHidden($event === true)"
         />
         <span class="text-caption muted">Click column headers to sort / Refreshes every minute</span>
+        <v-checkbox
+          :model-value="showSandoAllowed"
+          label="Show Sando allowed"
+          hide-details
+          :disabled="updatingVisibility || pendingHide.length > 0"
+          @update:model-value="store.applyShowSandoAllowed($event === true)"
+        />
       </form>
       <v-divider />
       <v-alert

@@ -48,6 +48,9 @@ columns, newest arrival first, with full JSON available through **Details**.
 The table shows only the received timestamp, with compact **Dest port** and
 **Protocol** headers. Packet time, event ID, policy generation, source port,
 and IP version are available in **Details**, not as table columns.
+Both tables display protocol names: ICMP (1), TCP (6), UDP (17), and ICMPv6 (58).
+Other protocol numbers remain numeric; null protocols display **Unknown**.
+The full event JSON in **Details** keeps the original numeric protocol.
 Columns stay on one line and use ellipsis when values do not fit; hover for the
 full value or open **Details**. The table expands with its rows and uses normal
 page scrolling, without an inner scroll area.
@@ -140,9 +143,10 @@ namespace if needed. No separate backend CI workflow is included, per the standa
 | `API_LISTEN_ADDRESS` | `0.0.0.0` in Compose | API bind address inside the container. Local Python default: `127.0.0.1`. |
 | `MAX_BODY_BYTES` | `2097152` | API request-body limit; add to backend Compose environment to override. |
 | `LOG_LEVEL` | `INFO` | API default; add to backend Compose environment if needed. |
+| `SANDO_URLS` | Empty (disabled) | Comma-separated HTTP(S) Sando origins reachable from the backend, without paths, credentials, query strings, or fragments. |
 | `BACKEND_URL` | Required | HTTP(S) API origin reachable from the browser, with no path or trailing slash. Served as public runtime configuration; never include credentials. |
 
-`TZ`, `INGEST_TOKEN`, `API_PORT`, `WEB_PORT`, and `BACKEND_URL` support shell overrides.
+`TZ`, `INGEST_TOKEN`, `API_PORT`, `WEB_PORT`, `BACKEND_URL`, and `SANDO_URLS` support shell overrides.
 Change the remaining values in the relevant Compose file; add API overrides only
 when needed. Recreate containers after changes.
 The frontend contains no tokens, credentials or hardcoded production hostnames.
@@ -153,6 +157,54 @@ change the API binding to a specific private interface, restrict it with firewal
 rules, and use an HTTPS reverse proxy. Do not expose either port publicly without
 adding viewer access control. CORS allows all origins per the supplied standards;
 it is not an access-control mechanism.
+
+## Sando awareness
+
+Configure one or more Sando instances in the backend Compose environment:
+
+```powershell
+$env:SANDO_URLS = "http://sando.farm.mayberry.farm:8044,http://another-sando:8044"; docker compose -f docker-compose.backend.yml up -d;
+```
+
+The backend reads each instance's `GET /api/ignorelist` at startup and every
+ten minutes, using ETag conditional requests when available. No Sando requests
+are made during ingestion or viewer reads. Requests time out after ten seconds
+per endpoint; redirects are not followed and responses are limited to 16 MiB.
+The GET API requires no authentication in the current Sando contract.
+
+An event is `sando_allowed` when **any** configured instance's rule matches.
+Matching follows Sando's directed service/reply semantics in **both directions**:
+the source and destination IPs and destination service port match the forward
+packet, or the reversed IP pair and source service port match its reply.
+The IP protocol must also match. Each rule field supports `*`; numeric strings
+are accepted for ports and protocols, and equivalent IPv6 addresses are normalized.
+Matching uses recorded packet endpoints, not the pattern table's low-port heuristic.
+Sando's ignore list is an approval signal here, not proof that the firewall permits traffic.
+
+Classification is stored in a separate non-null boolean column, not in the
+exporter's original payload. The startup migration adds it with `false` for
+existing records and creates persistent per-endpoint policy snapshots without
+deleting events, notes, or hidden settings. Startup refresh classifies existing
+history; subsequent policy changes reclassify stored events atomically alongside
+the policy cache. New events use the current cached policy. Event IDs, original
+payloads, timestamps, and retry deduplication remain unchanged.
+
+If an endpoint fails or returns an invalid list, its **entire last successful
+list is retained**, including across backend restarts, and the failure is logged.
+Other instances still refresh and ingestion continues. An instance with no
+successful list cannot approve events until it recovers. Removing an instance
+from `SANDO_URLS` removes its cached approvals at the next startup; clearing the
+variable disables Sando classification and resets stored flags to `false`.
+
+Both read APIs and dashboards exclude Sando-allowed events by default, without
+deleting them. Each dashboard has a separate **Show Sando allowed** checkbox
+and a **Sando allowed** Yes/No column. This filter is independent of manually
+hidden patterns; Live drops still includes manually hidden patterns.
+Use `include_sando_allowed=true` in either read API to include approved events.
+Filtering precedes aggregation, so default counts and first/last seen include
+only unapproved events. Mixed patterns remain visible for their unapproved
+occurrences. A pattern's `sando_allowed` is true only when **all events in that
+filtered aggregate** are approved; its sample carries the sample event's own flag.
 
 ## Ingestion contract
 
@@ -246,6 +298,7 @@ datetime precision loss.
       "server_ip": "203.0.113.10",
       "server_port": 443,
       "hidden": false,
+      "sando_allowed": false,
       "notes": "",
       "count": 1234,
       "first_seen": "2026-12-02T18:00:00.123456789+09:00",
@@ -260,7 +313,7 @@ datetime precision loss.
 ```
 
 `sample` above is abbreviated: it contains a complete original event plus
-`received_at` and `timestamp_local`, using the most recently inserted matching
+`received_at`, `timestamp_local`, and `sando_allowed`, using the most recently inserted matching
 event in that pattern.
 `total` counts patterns; `summary` counts matching events, not patterns.
 
@@ -362,7 +415,7 @@ or hidden settings.
 }
 ```
 
-Each item contains the original event plus `received_at` and `timestamp_local`.
+Each item contains the original event plus `received_at`, `timestamp_local`, and `sando_allowed`.
 All counts refer to
 the entire filtered result, not just the current page. Results are ordered by
 insertion ID, newest arrival first. Supported query parameters:
@@ -377,6 +430,7 @@ insertion ID, newest arrival first. Supported query parameters:
 | `limit` | Opt-in page size, 1-1000. |
 | `offset` | Opt-in nonnegative offset. |
 | `include_hidden` | `true` includes hidden patterns/events; `false` (default) excludes them. |
+| `include_sando_allowed` | `true` includes Sando-approved events; `false` (default) excludes them before aggregation and pagination. |
 
 Per the backend standards, omitting pagination returns all matching records.
 The raw endpoint remains available for diagnostics; the SPA uses patterns instead.

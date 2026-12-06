@@ -17,6 +17,7 @@ export const useDropsStore = defineStore("drops", () => {
   const updatingVisibility = ref(false);
   const visibilityError = ref<string | null>(null);
   const showHidden = ref(false);
+  const showSandoAllowed = ref(false);
   const savingNotes = ref(false);
   const notesError = ref<string | null>(null);
   const page = ref(1);
@@ -34,7 +35,7 @@ export const useDropsStore = defineStore("drops", () => {
     try {
       const result = await listDrops(
         search.value, pageSize, (page.value - 1) * pageSize, controller.signal,
-        sort.value, sortDirection.value, showHidden.value,
+        sort.value, sortDirection.value, showHidden.value, showSandoAllowed.value,
       );
       if (controller.signal.aborted) return;
       items.value = result.items;
@@ -67,6 +68,11 @@ export const useDropsStore = defineStore("drops", () => {
 
   async function applyShowHidden(value: boolean): Promise<void> {
     showHidden.value = value;
+    await applySearch(search.value);
+  }
+
+  async function applyShowSandoAllowed(value: boolean): Promise<void> {
+    showSandoAllowed.value = value;
     await applySearch(search.value);
   }
 
@@ -119,8 +125,9 @@ export const useDropsStore = defineStore("drops", () => {
 
   return {
     items, total, occurrences, sort, sortDirection, search, loading, error,
-    updatingVisibility, visibilityError, showHidden, savingNotes, notesError,
+    updatingVisibility, visibilityError, showHidden, showSandoAllowed, savingNotes, notesError,
     page, pageSize, updatedAt,
-    load, applySearch, applySort, applyShowHidden, changeVisibility, saveNotes, cancel,
+    load, applySearch, applySort, applyShowHidden, applyShowSandoAllowed,
+    changeVisibility, saveNotes, cancel,
   };
 });

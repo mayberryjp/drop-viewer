@@ -5,6 +5,7 @@ from typing import Any
 from alembic.config import Config
 from sqlalchemy import (
     JSON,
+    Boolean,
     Column,
     Computed,
     Connection,
@@ -39,6 +40,7 @@ drops = Table(
     Column("destination_ip", String),
     Column("rule_id", String, nullable=False),
     Column("protocol", Integer),
+    Column("sando_allowed", Boolean, nullable=False, server_default="0"),
     Column("payload", JSON, nullable=False),
     Column("client_ip", String, Computed(
         "CASE WHEN json_extract(payload, '$.source.port')"
@@ -87,6 +89,14 @@ pattern_notes = Table(
     metadata,
     Column("pattern_key", String, primary_key=True),
     Column("notes", Text, nullable=False),
+)
+
+sando_snapshots = Table(
+    "drop_viewer_sando_snapshots",
+    metadata,
+    Column("url", String, primary_key=True),
+    Column("etag", String),
+    Column("rules", JSON, nullable=False),
 )
 
 

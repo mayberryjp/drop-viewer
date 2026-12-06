@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { protocolName } from "@/services/protocol";
 import { formatDateTime } from "@/services/time";
 import type { DropEvent, DropPattern, PatternSort, SortDirection } from "@/types/domain";
 
@@ -44,11 +45,6 @@ function toggleRow(id: string, checked: boolean): void {
     : props.selectedIds.filter(selected => selected !== id));
 }
 
-function protocolName(protocol: number | null): string {
-  if (protocol === null) return "Unknown";
-  const names: Record<number, string> = { 1: "ICMP", 6: "TCP", 17: "UDP", 58: "ICMPv6" };
-  return names[protocol] ?? String(protocol);
-}
 </script>
 
 <template>
@@ -90,6 +86,9 @@ function protocolName(protocol: number | null): string {
         </th>
         <th scope="col">
           Notes
+        </th>
+        <th scope="col">
+          Sando allowed
         </th>
         <th scope="col">
           Actions
@@ -184,6 +183,9 @@ function protocolName(protocol: number | null): string {
           >
             {{ pattern.notes ? 'Yes' : 'No' }}
           </v-btn>
+        </td>
+        <td>
+          {{ pattern.sando_allowed ? 'Yes' : 'No' }}
         </td>
         <td>
           <v-btn

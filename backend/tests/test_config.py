@@ -30,3 +30,23 @@ def test_short_token_can_start_and_authenticate(engine: Engine, event: dict[str,
 def test_invalid_token_is_rejected(token: str) -> None:
     with pytest.raises(ValidationError, match="nonempty ASCII without outer spaces"):
         Settings(ingest_token=token)
+
+
+def test_sando_urls_accept_multiple_origins_and_normalize() -> None:
+    settings = Settings(
+        ingest_token="test",
+        sando_urls=" http://sando.test:8044/, https://other.test, http://sando.test:8044 ",
+    )
+    assert settings.sando_urls == "http://sando.test:8044,https://other.test"
+    assert Settings(ingest_token="test", sando_urls="").sando_urls == ""
+
+
+@pytest.mark.parametrize("urls", [
+    "file:///tmp/list", "http://", "http://sando.test/api/ignorelist",
+    "http://user:password@sando.test", "http://sando.test?key=value",
+    "http://sando.test#fragment", "http://sando.test:0", "http://sando.test:99999",
+    "http://sando.test,",
+])
+def test_sando_urls_reject_invalid_origins(urls: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(ingest_token="test", sando_urls=urls)

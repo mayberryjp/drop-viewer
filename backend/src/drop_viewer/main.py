@@ -7,6 +7,7 @@ from drop_viewer.api.app import create_app
 from drop_viewer.config import Settings
 from drop_viewer.db import create_database, migrate
 from drop_viewer.retention import retention_worker
+from drop_viewer.sando import SandoSync, sando_worker
 
 
 def main() -> None:
@@ -19,8 +20,9 @@ def main() -> None:
     engine = create_database(settings.database_url)
     try:
         migrate(engine)
-        app = create_app(settings, engine)
-        with retention_worker(engine):
+        sando = SandoSync(engine, settings.sando_urls)
+        with retention_worker(engine), sando_worker(sando):
+            app = create_app(settings, engine, sando)
             serve(
                 app,
                 host=settings.api_listen_address,

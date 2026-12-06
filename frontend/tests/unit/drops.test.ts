@@ -26,6 +26,7 @@ const event: DropEvent = {
   source: { ip: "2001:db8::1", port: 0 },
   destination: { ip: null, port: null },
   protocol: 6,
+  sando_allowed: false,
   tcp_flags: ["SYN"],
   packet_bytes: 60,
   rule_id: "default",
@@ -34,6 +35,7 @@ const event: DropEvent = {
 };
 const pattern: DropPattern = {
   hidden: false,
+  sando_allowed: false,
   notes: "",
   client_ip: "2001:db8::1", server_ip: null, server_port: 0,
   count: 1500, first_seen: "2026-12-01T18:00:00.123456789+09:00",
@@ -58,7 +60,7 @@ describe("drop store", () => {
     const store = useDropsStore();
     store.page = 3;
     await store.load();
-    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count", "desc", false);
+    expect(list).toHaveBeenLastCalledWith(store.search, 50, 100, expect.any(AbortSignal), "count", "desc", false, false);
     await store.applySearch("host");
     expect(store.page).toBe(1);
     expect(store.items).toEqual([pattern]);
@@ -99,9 +101,9 @@ describe("drop store", () => {
     await store.applySort("last_seen");
     expect(store.page).toBe(1);
     expect(store.sort).toBe("last_seen");
-    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "desc", false);
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "desc", false, false);
     await store.applySort("last_seen");
-    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "asc", false);
+    expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "last_seen", "asc", false, false);
   });
 
   it("hides selected patterns and reloads page one with updated totals", async () => {
@@ -138,12 +140,12 @@ describe("drop store", () => {
     store.page = 3;
     await store.applyShowHidden(true);
     expect(store.page).toBe(1);
-    expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", true);
+    expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", true, false);
     expect(await store.changeVisibility([event.event_id], false)).toBe(true);
     expect(setHidden).toHaveBeenCalledWith([event.event_id], false);
     expect(store.showHidden).toBe(true);
     await store.applyShowHidden(false);
-    expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", false);
+    expect(list).toHaveBeenLastCalledWith("", 50, 0, expect.any(AbortSignal), "count", "desc", false, false);
   });
 
   it("saves notes against the pattern without resetting pagination or occurrence counts", async () => {
@@ -194,6 +196,8 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
   });
   expect(wrapper.text()).toContain("2001:db8::1");
   expect(wrapper.findAll("tbody td")[9]?.text()).toBe("0");
+  expect(wrapper.findAll("tbody td")[10]?.text()).toBe("TCP");
+  expect(wrapper.findAll("tbody td")[13]?.text()).toBe("No");
   expect(wrapper.text()).toContain("Unavailable");
   expect(wrapper.text()).toContain("1,500");
   expect(wrapper.findAll("tbody td")[1]?.text()).toBe("51");
@@ -210,13 +214,28 @@ it("renders aggregate counts, ranks, IPv6 and port zero and opens sample details
   expect(wrapper.emitted("hide")?.[0]).toEqual([pattern]);
   await wrapper.get(`button[aria-label="Add notes for pattern ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("notes")?.[0]).toEqual([pattern]);
-  const hidden = { ...pattern, hidden: true, notes: "Investigating DNS" };
+  const hidden = { ...pattern, hidden: true, notes: "Investigating DNS", sando_allowed: true };
   await wrapper.setProps({ items: [hidden] });
   expect(wrapper.text()).toContain("Hidden");
+  expect(wrapper.findAll("tbody td")[13]?.text()).toBe("Yes");
   await wrapper.get(`button[aria-label="Edit notes for pattern ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("notes")?.[1]).toEqual([hidden]);
   await wrapper.get(`button[aria-label="Restore pattern ${event.event_id}"]`).trigger("click");
   expect(wrapper.emitted("restore")?.[0]).toEqual([hidden]);
+});
+
+it("toggles Sando inclusion independently of manually hidden patterns", async () => {
+  list.mockResolvedValue(result);
+  const store = useDropsStore();
+  store.page = 3;
+  store.search = "host";
+  await store.applyShowSandoAllowed(true);
+  expect(store.page).toBe(1);
+  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "count", "desc", false, true);
+  await store.applyShowHidden(true);
+  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "count", "desc", true, true);
+  await store.applyShowSandoAllowed(false);
+  expect(list).toHaveBeenLastCalledWith("host", 50, 0, expect.any(AbortSignal), "count", "desc", true, false);
 });
 
 it("shows only HH:MM:SS while preserving the timestamp's recorded timezone", () => {

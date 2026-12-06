@@ -9,6 +9,7 @@ export const useEventsStore = defineStore("events", () => {
   const items = ref<DropEvent[]>([]);
   const total = ref(0);
   const search = ref("");
+  const showSandoAllowed = ref(false);
   const page = ref(1);
   const pageSize = 50;
   const loading = ref(false);
@@ -25,6 +26,7 @@ export const useEventsStore = defineStore("events", () => {
     try {
       const result = await listDropEvents(
         search.value, pageSize, (page.value - 1) * pageSize, controller.signal,
+        showSandoAllowed.value,
       );
       if (controller.signal.aborted) return;
       items.value = result.items;
@@ -52,5 +54,13 @@ export const useEventsStore = defineStore("events", () => {
     loading.value = false;
   }
 
-  return { items, total, search, page, pageSize, loading, error, updatedAt, load, applySearch, cancel };
+  async function applyShowSandoAllowed(value: boolean): Promise<void> {
+    showSandoAllowed.value = value;
+    await applySearch(search.value);
+  }
+
+  return {
+    items, total, search, showSandoAllowed, page, pageSize, loading, error, updatedAt,
+    load, applySearch, applyShowSandoAllowed, cancel,
+  };
 });

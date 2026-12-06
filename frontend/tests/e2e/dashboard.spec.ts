@@ -10,11 +10,13 @@ const event = {
   hostname: "docker-host-01", interface: "veth_app", action: "DROP", direction: "ingress",
   ip_version: 4, source: { ip: "10.0.0.2", port: 42000 },
   destination: { ip: "203.0.113.10", port: 443 }, protocol: 6, tcp_flags: ["SYN"],
+  sando_allowed: false,
   packet_bytes: 60, rule_id: "deny-external-https", policy_generation: 1, reason: "rule-deny",
 };
 const data = {
   status: "ok", items: [{
     hidden: false,
+    sando_allowed: false,
     notes: "",
     client_ip: event.source.ip, server_ip: event.destination.ip, server_port: 443,
     count: 1234, first_seen: "2026-12-02T08:00:00.123456789+09:00",
@@ -23,6 +25,37 @@ const data = {
   server_time: "2026-12-03T08:01:02.123456+09:00",
   summary: { total: 1234, dropped: 1234, would_drop: 0, hosts: 1 },
 };
+
+for (const view of [
+  { path: "/live", endpoint: "drops", patterns: false },
+  { path: "/", endpoint: "drop-patterns", patterns: true },
+]) {
+  test(`${view.endpoint} hides Sando allowed by default and exposes its column when enabled`, async ({ page }) => {
+    const approvedEvent = { ...event, sando_allowed: true };
+    const approvedPattern = { ...data.items[0]!, sando_allowed: true, sample: approvedEvent };
+    await page.route(`**/v1/firewall/${view.endpoint}?**`, route => {
+      const params = new URL(route.request().url()).searchParams;
+      const include = params.get("include_sando_allowed") === "true";
+      return route.fulfill({
+        json: {
+          ...data, items: include ? [view.patterns ? approvedPattern : approvedEvent] : [],
+          total: include ? 1 : 0,
+          summary: { total: include ? 1 : 0, dropped: include ? 1 : 0, would_drop: 0, hosts: include ? 1 : 0 },
+        },
+      });
+    });
+    await page.goto(view.path);
+    const checkbox = page.getByRole("checkbox", { name: "Show Sando allowed", exact: true });
+    await expect(checkbox).not.toBeChecked();
+    await expect(page.getByRole("heading", { name: view.patterns ? "No matching drop patterns" : "No matching drops", exact: true })).toBeVisible();
+    await checkbox.check();
+    await expect(page.locator("tbody tr")).toHaveCount(1);
+    await expect(page.getByRole("columnheader", { name: "Sando allowed", exact: true })).toBeVisible();
+    await expect(page.locator("tbody td").nth(13)).toHaveText("Yes");
+    await checkbox.uncheck();
+    await expect(page.locator("tbody tr")).toHaveCount(0);
+  });
+}
 
 test("live tab shows repeated raw events, newest arrivals first, with structured data and details", async ({ page }) => {
   const newer = { ...event, event_id: "b9c9fb71-29a1-4ad3-922d-2f925d7f228a",

@@ -20,6 +20,7 @@ export interface DropEvent {
   source: Endpoint;
   destination: Endpoint;
   protocol: number | null;
+  sando_allowed: boolean;
   tcp_flags?: string[];
   packet_bytes: number;
   rule_id: string;
@@ -48,6 +49,7 @@ export type SortDirection = "asc" | "desc";
 
 export interface DropPattern {
   hidden: boolean;
+  sando_allowed: boolean;
   notes: string;
   client_ip: string | null;
   server_ip: string | null;

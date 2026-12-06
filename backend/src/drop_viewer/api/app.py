@@ -11,11 +11,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from drop_viewer.api.routes import register_routes
 from drop_viewer.config import Settings
 from drop_viewer.db import arrival_time
+from drop_viewer.sando import SandoSync
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings, engine: Engine) -> Bottle:
+def create_app(settings: Settings, engine: Engine, sando: SandoSync | None = None) -> Bottle:
     app = Bottle()
 
     def before_request() -> None:
@@ -86,5 +87,5 @@ def create_app(settings: Settings, engine: Engine) -> Bottle:
         return wrapped
 
     app.install(database_errors)
-    register_routes(app, settings, engine)
+    register_routes(app, settings, engine, sando or SandoSync(engine, settings.sando_urls))
     return app

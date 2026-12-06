@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { protocolName } from "@/services/protocol";
 import { formatDateTime } from "@/services/time";
 import type { DropEvent } from "@/types/domain";
 
@@ -8,7 +9,7 @@ const columns = [
   "Received (API local)", "Host", "Interface", "Action",
   "Direction", "Source IP", "Destination IP",
   "Dest port", "Protocol", "TCP flags", "Bytes", "Rule", "Reason",
-  "Details",
+  "Sando allowed", "Details",
 ];
 </script>
 
@@ -82,9 +83,9 @@ const columns = [
         </td>
         <td
           class="mono"
-          :title="String(event.protocol ?? 'Unknown')"
+          :title="protocolName(event.protocol)"
         >
-          {{ event.protocol ?? 'Unknown' }}
+          {{ protocolName(event.protocol) }}
         </td>
         <td
           class="mono"
@@ -106,6 +107,9 @@ const columns = [
         </td>
         <td :title="event.reason">
           {{ event.reason }}
+        </td>
+        <td :title="event.sando_allowed ? 'Yes' : 'No'">
+          {{ event.sando_allowed ? 'Yes' : 'No' }}
         </td>
         <td>
           <v-btn
@@ -166,7 +170,8 @@ const columns = [
   .live-events-table :deep(th:nth-child(8)),
   .live-events-table :deep(th:nth-child(10)) { width: 5%; }
   .live-events-table :deep(th:nth-child(9)),
-  .live-events-table :deep(th:nth-child(14)) { width: 6%; }
+  .live-events-table :deep(th:nth-child(14)),
+  .live-events-table :deep(th:nth-child(15)) { width: 6%; }
   .live-events-table :deep(th:nth-child(11)) { width: 4%; }
 }
 
