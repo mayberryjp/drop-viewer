@@ -105,7 +105,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
         Refresh
       </v-btn>
     </header>
-    <v-card>
+    <section aria-label="Drop patterns">
       <form
         class="log-toolbar pa-4"
         role="search"
@@ -254,7 +254,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           @update:model-value="store.load()"
         />
       </footer>
-    </v-card>
+    </section>
     <p class="text-caption muted mt-3">
       Lower port identifies the inferred destination; client ports and flow direction are combined.
       Equal or missing ports keep the recorded endpoints.

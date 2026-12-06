@@ -7,6 +7,11 @@ A small firewall drop receiver with pattern and live-event dashboards.
 - **Frontend:** Vue 3, TypeScript, Vite, Vuetify, Pinia and Vue Router.
 - **Deployment:** separate non-root API and Nginx containers; one persistent data volume.
 
+All pages use the available browser width, without boxed table cards or inner
+table scroll areas. Tables grow with their rows and use page scrolling; wide
+Patterns and Sando tables can scroll horizontally with the page on narrow screens.
+Dialogs remain bounded so event details and editing controls stay focused.
+
 The **Patterns** tab (`/`) ranks aggregated connection drop patterns, not individual log lines.
 Each row shows its occurrence count, inferred client and destination/service,
 first/last seen packet times, and drop rule/reason. Click a data column header to

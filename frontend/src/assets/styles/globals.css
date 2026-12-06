@@ -5,11 +5,12 @@
 }
 
 body { margin: 0; min-width: 360px; }
-.app-shell { max-width: 1640px; margin: auto; padding: 24px; }
+.app-shell { margin: 0; padding: 24px; }
 .muted { opacity: 0.65; }
 .mono { font-family: Consolas, "Courier New", monospace; font-size: 0.83rem; }
 .v-card { border-color: rgba(var(--v-theme-on-surface), 0.12) !important; }
 .v-table { background: transparent !important; }
+.app-shell .v-table > .v-table__wrapper { overflow: visible; }
 .v-table th { white-space: nowrap; text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.68rem !important; }
 .v-table td { white-space: nowrap; height: 56px !important; }
 .column-sort { color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }

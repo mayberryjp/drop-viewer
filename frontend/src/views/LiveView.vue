@@ -68,7 +68,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
       Includes hidden patterns. Refreshes every two seconds on page one while this browser tab is visible.
       Sando-allowed events are excluded unless enabled below.
     </p>
-    <v-card>
+    <section aria-label="Drop events">
       <form
         class="log-toolbar pa-4"
         role="search"
@@ -172,7 +172,7 @@ onUnmounted(() => { clearInterval(timer); store.cancel(); });
           @update:model-value="store.load()"
         />
       </footer>
-    </v-card>
+    </section>
     <EventDetails
       :event="selected"
       @close="selected = null"

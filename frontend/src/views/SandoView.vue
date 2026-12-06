@@ -64,7 +64,7 @@ onUnmounted(() => {
       Sando imports run every minute. Unchanged ETags reuse the cached ignore list.
       This page refreshes status every minute; Refresh does not trigger an import.
     </p>
-    <v-card>
+    <section aria-label="Sando imports">
       <v-progress-linear
         v-if="loading"
         indeterminate
@@ -184,6 +184,6 @@ onUnmounted(() => {
         Updated {{ formatDateTime(result.server_time) }} (API local).
         Last sync includes successful unchanged-list (304) checks.
       </footer>
-    </v-card>
+    </section>
   </div>
 </template>

@@ -128,10 +128,6 @@ const columns = [
 </template>
 
 <style scoped>
-.live-events-table :deep(.v-table__wrapper) {
-  overflow: visible;
-}
-
 .live-events-table :deep(table) {
   width: 100%;
   table-layout: fixed;

@@ -140,6 +140,51 @@ test("live table keeps columns on one line and uses page scrolling instead of in
   await expect(page.getByRole("dialog").locator("pre")).toContainText(items[19]!.rule_id);
 });
 
+for (const path of ["/", "/live", "/sando"]) {
+  test(`${path} uses the page width without a boxed or internally scrolling table`, async ({ page }) => {
+    await page.route("**/v1/firewall/drop-patterns?**", route => route.fulfill({ json: data }));
+    await page.route("**/v1/firewall/drops?**", route => route.fulfill({
+      json: { ...data, items: [event] },
+    }));
+    await page.route("**/v1/sando/status", route => route.fulfill({
+      json: {
+        status: "ok", refresh_interval_seconds: 60, reclassifying: false,
+        reclassification_error: null, server_time: data.server_time,
+        items: [{
+          url: "http://a-long-sando-endpoint-for-layout-testing.example.test:8044",
+          last_sync: data.server_time, last_attempt: data.server_time,
+          entry_count: 373, error: null, cached: true,
+        }],
+      },
+    }));
+    await page.goto(path);
+    const table = page.locator("table");
+    await expect(table).toBeVisible();
+    expect(await table.evaluate(element => element.closest(".v-card") !== null)).toBe(false);
+    for (const width of [1920, 1440, 360]) {
+      await page.setViewportSize({ width, height: 720 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const layout = await page.locator(".v-table__wrapper").evaluate(element => ({
+        overflowX: getComputedStyle(element).overflowX,
+        overflowY: getComputedStyle(element).overflowY,
+        shellWidth: element.closest(".app-shell")!.getBoundingClientRect().width,
+        viewportWidth: document.documentElement.clientWidth,
+        tableRight: element.querySelector("table")!.getBoundingClientRect().right,
+      }));
+      expect(layout.overflowX).toBe("visible");
+      expect(layout.overflowY).toBe("visible");
+      expect(layout.shellWidth).toBeCloseTo(layout.viewportWidth, 0);
+      if (layout.tableRight > layout.viewportWidth) {
+        await page.evaluate(() => window.scrollTo(document.documentElement.scrollWidth, 0));
+        expect(await page.evaluate(() => window.scrollX)).toBeGreaterThan(0);
+        const lastColumn = await page.locator("thead th").last().boundingBox();
+        expect(lastColumn!.x).toBeGreaterThanOrEqual(0);
+        expect(lastColumn!.x + lastColumn!.width).toBeLessThanOrEqual(layout.viewportWidth + 1);
+      }
+    }
+  });
+}
+
 test("live polling updates every two seconds, supports pause and history, and stops on navigation", async ({ page }) => {
   let requests = 0;
   await page.clock.install({ time: new Date("2026-12-03T00:00:00Z") });
