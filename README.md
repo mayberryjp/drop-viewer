@@ -74,7 +74,7 @@ the API container's local timezone.
 
 ## Retention
 
-Stored drops are retained for **30 days from their received time**, not their
+Stored drops are retained for **7 days from their received time**, not their
 packet timestamp. The backend permanently deletes older events **at startup
 and every 24 hours while running**, including hidden events. Events exactly
 at the cutoff are kept. Because cleanup is daily, an event can remain for up

@@ -34,11 +34,11 @@ def test_received_retention_preserves_exact_boundary_offsets_and_retry_arrival(
     recent = {**event, "event_id": str(uuid4()), "timestamp": "2020-01-01T00:00:00Z"}
     save_event(engine, expired, "2026-11-05T16:29:59.999999+09:00")
     save_event(engine, boundary, "2026-11-05T02:30:00.000000-05:00")
-    save_event(engine, recent, "2026-12-05T07:30:00.000000+00:00")
-    save_event(engine, expired, "2026-12-05T07:30:00.000000+00:00")
+    save_event(engine, recent, "2026-11-12T07:30:00.000000+00:00")
+    save_event(engine, expired, "2026-11-12T07:30:00.000000+00:00")
 
     clock = Mock(wraps=datetime)
-    clock.now.return_value = datetime.fromisoformat("2026-12-05T07:30:00+00:00")
+    clock.now.return_value = datetime.fromisoformat("2026-11-12T07:30:00+00:00")
     monkeypatch.setattr(retention, "datetime", clock)
     retention.cleanup(engine)
     result = repository.list_drops(engine, include_hidden=True)

@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from drop_viewer.repository import purge_expired
 
 logger = logging.getLogger(__name__)
-RETENTION_DAYS = 30
+RETENTION_DAYS = 7
 CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
 
 
