@@ -249,7 +249,15 @@ exporter's original payload. The startup migration adds it with `false` for
 existing records and creates persistent per-endpoint policy snapshots without
 deleting events, notes, or hidden settings. Startup refresh classifies existing
 history; subsequent policy changes publish the cached policy atomically and
-reclassify history in batches of up to 1,000 events. History matching does not
+select historical candidates using only added and removed rules, rather than
+loading and validating every stored event. Candidate selection preserves forward
+and reply matching, wildcards, and equivalent IPv6 spellings; final approval
+still uses the complete current policy, including overlapping rules.
+Candidates are reclassified in batches of up to 1,000 events. Startup and retries
+after a failed batch use a full pass to repair any partially classified history.
+Broad rule changes can still affect all events. Classification logs report full
+or incremental mode, candidate counts, updated counts, and elapsed time.
+History matching does not
 hold the ingestion lock or a long-running write transaction. During a refresh,
 historical flags and counts update progressively; new events immediately use
 the current cached policy. A failed history batch rolls back that batch, reports

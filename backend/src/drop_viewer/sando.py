@@ -6,13 +6,15 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from ipaddress import ip_address
 from itertools import product
 from threading import Event, Lock, RLock, Thread
+from time import monotonic
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, field_validator
-from sqlalchemy import Engine, bindparam, delete, func, select, update
+from sqlalchemy import Engine, and_, bindparam, delete, func, literal, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql.elements import ColumnElement
 
 from drop_viewer.db import arrival_time, drops, sando_localhosts, sando_snapshots, sando_status
 from drop_viewer.schemas import DropEvent
@@ -123,6 +125,45 @@ class Matcher:
             ):
                 return True
         return False
+
+
+def _history_candidates(previous: Matcher, current: Matcher) -> ColumnElement[bool]:
+    added = current.keys - previous.keys
+    removed = previous.keys - current.keys
+    changed = added | removed
+
+    def field(column: ColumnElement[Any], index: int) -> ColumnElement[bool]:
+        values = {key[index] for key in changed}
+        # Bound SQL parameters; broad filters are safe because Matcher checks candidates.
+        if "*" in values or len(values) > 100:
+            return literal(True)
+        condition: ColumnElement[bool] = column.in_(values)
+        if index < 2 and any(isinstance(value, str) and ":" in value for value in values):
+            # Stored IPv6 spelling is preserved, so equality cannot exclude other spellings.
+            condition = or_(condition, column.contains(":"))
+        return condition
+
+    condition = or_(*[
+        and_(
+            field(source, 0), field(destination, 1), field(port, 2),
+            field(drops.c.protocol, 3),
+        )
+        for source, destination, port in (
+            (
+                drops.c.source_ip, drops.c.destination_ip,
+                drops.c.payload["destination"]["port"].as_integer(),
+            ),
+            (
+                drops.c.destination_ip, drops.c.source_ip,
+                drops.c.payload["source"]["port"].as_integer(),
+            ),
+        )
+    ])
+    if not removed:
+        return and_(drops.c.sando_allowed.is_(False), condition)
+    if not added:
+        return and_(drops.c.sando_allowed.is_(True), condition)
+    return condition
 
 
 def _fetch_json(url: str, path: str, etag: str | None) -> tuple[str | None, bytes | None]:
@@ -325,6 +366,9 @@ class SandoSync:
         matcher = self._matcher(snapshots)
         with self.lock:
             reclassify = not self.initialized or matcher.keys != self.matcher.keys
+            history_filter = (
+                _history_candidates(self.matcher, matcher) if self.initialized else None
+            )
             with self.engine.begin() as connection:
                 connection.execute(
                     delete(sando_snapshots).where(sando_snapshots.c.url.not_in(self.urls)),
@@ -386,7 +430,7 @@ class SandoSync:
         changed = 0
         try:
             if reclassify:
-                changed = self._reclassify(matcher, high_water)
+                changed = self._reclassify(matcher, high_water, history_filter)
         except (SQLAlchemyError, ValueError) as exc:
             with self.lock:
                 self.reclassification_error = str(exc)
@@ -403,21 +447,34 @@ class SandoSync:
             len(self.urls), len(snapshots), len(matcher.keys), changed,
         )
 
-    def _reclassify(self, matcher: Matcher, high_water: int) -> int:
+    def _reclassify(
+        self, matcher: Matcher, high_water: int,
+        history_filter: ColumnElement[bool] | None = None,
+    ) -> int:
+        started = monotonic()
         last_id = 0
         changed = 0
+        scanned = 0
+        logger.info(
+            "Sando history classification started mode=%s high_water=%s",
+            "incremental" if history_filter is not None else "full", high_water,
+        )
         while last_id < high_water:
+            query = (
+                select(
+                    drops.c.id, drops.c.payload, drops.c.sando_allowed,
+                    drops.c.management_closing,
+                )
+                .where(drops.c.id > last_id, drops.c.id <= high_water)
+                .order_by(drops.c.id).limit(HISTORY_BATCH_SIZE)
+            )
+            if history_filter is not None:
+                query = query.where(history_filter)
             with self.engine.connect() as connection:
-                rows = connection.execute(
-                    select(
-                        drops.c.id, drops.c.payload, drops.c.sando_allowed,
-                        drops.c.management_closing,
-                    )
-                    .where(drops.c.id > last_id, drops.c.id <= high_water)
-                    .order_by(drops.c.id).limit(HISTORY_BATCH_SIZE),
-                ).all()
+                rows = connection.execute(query).all()
             if not rows:
                 break
+            scanned += len(rows)
             updates = []
             for row in rows:
                 event = DropEvent.model_validate(row.payload)
@@ -440,6 +497,11 @@ class SandoSync:
                     )
                 changed += len(updates)
             last_id = rows[-1].id
+        logger.info(
+            "Sando history classification completed candidates_scanned=%s "
+            "events_reclassified=%s duration_ms=%.2f",
+            scanned, changed, (monotonic() - started) * 1000,
+        )
         return changed
 
 

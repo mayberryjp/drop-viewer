@@ -369,8 +369,10 @@ def test_new_events_and_replies_are_classified_without_fetching_on_ingestion(
     assert fetch.call_count == 1
 
 
+@pytest.mark.parametrize("incremental", [False, True])
 def test_refresh_reclassifies_more_than_one_history_page(
     engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    incremental: bool,
 ) -> None:
     events = [{**event, "event_id": str(uuid4())} for _ in range(1001)]
     for offset in range(0, len(events), 500):
@@ -379,13 +381,178 @@ def test_refresh_reclassifies_more_than_one_history_page(
             DropBatch.model_validate({"schema_version": 1, "events": events[offset:offset + 500]}),
             "2026-12-06T00:00:00+00:00",
         )
-    monkeypatch.setattr(sando, "fetch_snapshot", Mock(return_value=Snapshot('"a"', (rule(),))))
+    fetch = Mock(return_value=Snapshot('"a"', () if incremental else (rule(),)))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
     sync = SandoSync(engine, URL)
     sync.refresh()
+    if incremental:
+        fetch.return_value = Snapshot('"b"', (rule(),))
+        sync.refresh()
     assert repository.list_drops(engine)["total"] == 0
     result = repository.list_drops(engine, aggregate=True, include_sando_allowed=True)
     assert result["items"][0]["count"] == 1001
     assert result["items"][0]["sando_allowed"] is True
+
+
+@pytest.mark.parametrize("reply", [False, True])
+def test_policy_changes_only_match_candidate_history(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch, reply: bool,
+) -> None:
+    packet = {
+        **event,
+        "source": event["destination"] if reply else event["source"],
+        "destination": event["source"] if reply else event["destination"],
+    }
+    save(engine, packet)
+    for index in range(20):
+        save(engine, {
+            **event, "event_id": str(uuid4()),
+            "source": {"ip": f"10.1.0.{index + 1}", "port": 42000},
+        })
+    fetch = Mock(return_value=Snapshot('"a"', ()))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    inspected = []
+    original = Matcher.matches
+
+    def match(matcher: Matcher, packet: DropEvent) -> bool:
+        inspected.append(packet.event_id)
+        return original(matcher, packet)
+
+    monkeypatch.setattr(Matcher, "matches", match)
+    fetch.return_value = Snapshot('"b"', (rule(),))
+    sync.refresh()
+    assert inspected == [event["event_id"]]
+    with engine.connect() as connection:
+        assert connection.execute(
+            select(drops.c.sando_allowed).where(drops.c.event_id == event["event_id"]),
+        ).scalar_one() is True
+    inspected.clear()
+    fetch.return_value = Snapshot('"c"', ())
+    sync.refresh()
+    assert inspected == [event["event_id"]]
+    assert repository.list_drops(engine)["total"] == 21
+
+
+@pytest.mark.parametrize("reply", [False, True])
+@pytest.mark.parametrize(("packet_fields", "rule_fields"), [
+    (
+        {
+            "ip_version": 6,
+            "source": {"ip": "2001:0db8:0:0::2", "port": 42000},
+            "destination": {"ip": "2001:0DB8::10", "port": 443},
+        },
+        {"src_ip": "2001:db8::2", "dst_ip": "2001:db8::10"},
+    ),
+    (
+        {"source": {"ip": None, "port": None}, "protocol": None},
+        {"src_ip": "*", "protocol": "*"},
+    ),
+    (
+        {"destination": {"ip": None, "port": None}},
+        {"dst_ip": "*", "dst_port": "*"},
+    ),
+    (
+        {"destination": {"ip": "203.0.113.10", "port": 0}},
+        {"dst_port": 0},
+    ),
+])
+def test_incremental_history_preserves_wildcards_zero_nulls_and_ipv6(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    packet_fields: dict[str, Any], rule_fields: dict[str, Any], reply: bool,
+) -> None:
+    packet = {**event, **packet_fields}
+    if packet["protocol"] != 6:
+        packet.pop("tcp_flags")
+    if reply:
+        packet["source"], packet["destination"] = packet["destination"], packet["source"]
+    save(engine, packet)
+    fetch = Mock(return_value=Snapshot('"a"', ()))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    fetch.return_value = Snapshot('"b"', (rule(**rule_fields),))
+    sync.refresh()
+    assert repository.list_drops(engine)["total"] == 0
+    fetch.return_value = Snapshot('"c"', ())
+    sync.refresh()
+    assert repository.list_drops(engine)["total"] == 1
+
+
+def test_incremental_history_uses_remaining_rules_and_handles_mixed_changes(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    save(engine, {
+        **event, "event_id": str(uuid4()),
+        "destination": {"ip": "203.0.113.10", "port": 80},
+    })
+    overlapping = rule(src_ip="*")
+    fetch = Mock(return_value=Snapshot('"a"', (rule(), overlapping)))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    fetch.return_value = Snapshot('"b"', (overlapping,))
+    sync.refresh()
+    assert repository.list_drops(engine)["items"][0]["destination"]["port"] == 80
+    fetch.return_value = Snapshot('"c"', (rule(dst_port=80),))
+    sync.refresh()
+    visible = repository.list_drops(engine)
+    assert visible["total"] == 1
+    assert visible["items"][0]["destination"]["port"] == 443
+
+
+def test_failed_incremental_history_repairs_partial_changes_if_policy_reverts(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    save(engine, {**event, "event_id": str(uuid4())})
+    fetch = Mock(return_value=Snapshot('"a"', ()))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    monkeypatch.setattr(sando, "HISTORY_BATCH_SIZE", 1)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    fetch.return_value = Snapshot('"b"', (rule(),))
+    original = Matcher.matches
+    calls = 0
+
+    def fail_second(matcher: Matcher, packet: DropEvent) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ValueError("Injected classification failure")
+        return original(matcher, packet)
+
+    monkeypatch.setattr(Matcher, "matches", fail_second)
+    with pytest.raises(ValueError, match="Injected classification failure"):
+        sync.refresh()
+    assert repository.list_drops(engine)["total"] == 1
+    monkeypatch.setattr(Matcher, "matches", original)
+    fetch.return_value = Snapshot('"a"', ())
+    sync.refresh()
+    assert repository.list_drops(engine)["total"] == 2
+    assert sync.status()["reclassification_error"] is None
+
+
+def test_large_policy_change_keeps_candidate_query_bounded_and_classification_exact(
+    engine: Engine, event: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save(engine, event)
+    save(engine, {
+        **event, "event_id": str(uuid4()), "source": {"ip": "10.0.0.250", "port": 42000},
+    })
+    fetch = Mock(return_value=Snapshot('"a"', ()))
+    monkeypatch.setattr(sando, "fetch_snapshot", fetch)
+    sync = SandoSync(engine, URL)
+    sync.refresh()
+    fetch.return_value = Snapshot('"b"', tuple(
+        rule(src_ip=f"10.0.0.{index}") for index in range(1, 202)
+    ))
+    sync.refresh()
+    visible = repository.list_drops(engine)
+    assert visible["total"] == 1
+    assert visible["items"][0]["source"]["ip"] == "10.0.0.250"
 
 
 def test_failed_history_batch_keeps_new_policy_and_retries_with_unchanged_etag(
